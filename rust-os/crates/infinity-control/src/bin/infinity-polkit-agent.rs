@@ -50,7 +50,7 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 use zbus::zvariant::{OwnedValue, Value};
 
-use infinity_control::{apply_theme, button, card, primary_button, CANVAS, TEXT, TEXT_DIM};
+use infinity_control::{apply_theme, button, card, menu_check_item, palette, primary_button};
 
 const AGENT_PATH: &str = "/org/freedesktop/PolicyKit1/AuthenticationAgent";
 const AUTHORITY_DEST: &str = "org.freedesktop.PolicyKit1";
@@ -1095,7 +1095,7 @@ impl PromptApp {
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::none()
-                    .fill(CANVAS)
+                    .fill(palette().canvas)
                     .inner_margin(egui::Margin::same(22.0)),
             )
             .show(ctx, |ui| {
@@ -1103,12 +1103,12 @@ impl PromptApp {
                     egui::RichText::new("Authentication Required")
                         .size(21.0)
                         .strong()
-                        .color(TEXT),
+                        .color(palette().text),
                 );
                 ui.label(
                     egui::RichText::new("Infinity OS needs your permission to continue.")
                         .size(12.5)
-                        .color(TEXT_DIM),
+                        .color(palette().text_dim),
                 );
                 ui.add_space(10.0);
                 // Keep Cancel / Authenticate pinned at the bottom. The request
@@ -1130,7 +1130,7 @@ impl PromptApp {
                             );
                             ui.add_space(6.0);
                             ui.horizontal_wrapped(|ui| {
-                                ui.label(egui::RichText::new("Action").size(11.5).color(TEXT_DIM));
+                                ui.label(egui::RichText::new("Action").size(11.5).color(palette().text_dim));
                                 ui.label(
                                     egui::RichText::new(&self.action_id).monospace().size(11.5),
                                 );
@@ -1139,7 +1139,7 @@ impl PromptApp {
                                 egui::Label::new(
                                     egui::RichText::new(self.subject_text())
                                         .size(11.5)
-                                        .color(TEXT_DIM),
+                                        .color(palette().text_dim),
                                 )
                                 .wrap(),
                             );
@@ -1152,13 +1152,11 @@ impl PromptApp {
                                     .width(250.0)
                                     .show_ui(ui, |ui| {
                                         for (index, account) in self.accounts.iter().enumerate() {
-                                            if ui
-                                                .selectable_label(
-                                                    index == self.selected,
-                                                    format!("{} (uid {})", account.name, account.uid),
-                                                )
-                                                .clicked()
-                                            {
+                                            if menu_check_item(
+                                                ui,
+                                                index == self.selected,
+                                                &format!("{} (uid {})", account.name, account.uid),
+                                            ) {
                                                 new_selected = Some(index);
                                             }
                                         }
@@ -1196,7 +1194,7 @@ impl PromptApp {
                                 ui.add_space(4.0);
                                 ui.add(
                                     egui::Label::new(
-                                        egui::RichText::new(info).size(11.5).color(TEXT_DIM),
+                                        egui::RichText::new(info).size(11.5).color(palette().text_dim),
                                     )
                                     .wrap(),
                                 );
@@ -1211,7 +1209,7 @@ impl PromptApp {
                         ui.label(
                             egui::RichText::new("Authenticating...")
                                 .size(12.0)
-                                .color(TEXT_DIM),
+                                .color(palette().text_dim),
                         );
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1229,7 +1227,7 @@ impl PromptApp {
                         "Your password goes only to the system PolicyKit helper and is never saved or logged.",
                     )
                     .size(11.0)
-                    .color(TEXT_DIM),
+                    .color(palette().text_dim),
                 );
             });
 

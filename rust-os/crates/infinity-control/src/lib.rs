@@ -64,7 +64,68 @@ pub fn home_dir() -> PathBuf {
     PathBuf::from("/home/live")
 }
 
-pub fn apply_theme(ctx: &egui::Context) {
+static SETTINGS_LIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn light_mode() -> bool {
+    SETTINGS_LIGHT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn set_light_mode(light: bool) {
+    SETTINGS_LIGHT.store(light, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[derive(Clone, Copy)]
+pub struct Palette {
+    pub light: bool,
+    pub canvas: Color32,
+    pub surface: Color32,
+    pub elevated: Color32,
+    pub hover: Color32,
+    pub sidebar: Color32,
+    pub border: Color32,
+    pub text: Color32,
+    pub text_dim: Color32,
+}
+
+pub fn palette() -> Palette {
+    if light_mode() {
+        Palette {
+            light: true,
+            canvas: Color32::from_rgb(0xF3, 0xF5, 0xFA),
+            surface: Color32::WHITE,
+            elevated: Color32::from_rgb(0xED, 0xF0, 0xF7),
+            hover: Color32::from_rgb(0xDC, 0xE3, 0xF0),
+            sidebar: Color32::from_rgb(0xE9, 0xED, 0xF5),
+            border: Color32::from_rgba_premultiplied(24, 28, 40, 24),
+            text: Color32::from_rgb(0x1B, 0x22, 0x30),
+            text_dim: Color32::from_rgb(0x5A, 0x65, 0x78),
+        }
+    } else {
+        Palette {
+            light: false,
+            canvas: CANVAS,
+            surface: SURFACE,
+            elevated: ELEVATED,
+            hover: HOVER,
+            sidebar: SIDEBAR,
+            border: BORDER,
+            text: TEXT,
+            text_dim: TEXT_DIM,
+        }
+    }
+}
+
+pub fn resolve_light(config: &BTreeMap<String, String>, component_key: &str) -> bool {
+    match config.get(component_key).map(|s| s.as_str()) {
+        Some("light") => true,
+        Some("dark") => false,
+        _ => config.get("theme_mode").map(|s| s.as_str()) == Some("light"),
+    }
+}
+
+pub fn apply_theme_light(ctx: &egui::Context, light: bool) {
+    set_light_mode(light);
+    let pal = palette();
     let mut style = (*ctx.style()).clone();
     style.text_styles = [
         (TextStyle::Small, FontId::new(11.5, FontFamily::Proportional)),
@@ -78,11 +139,15 @@ pub fn apply_theme(ctx: &egui::Context) {
     style.spacing.button_padding = Vec2::new(12.0, 7.0);
     style.spacing.interact_size = Vec2::new(38.0, 30.0);
 
-    let mut visuals = egui::Visuals::dark();
-    visuals.override_text_color = Some(TEXT);
-    visuals.panel_fill = CANVAS;
-    visuals.window_fill = SURFACE;
-    visuals.window_stroke = Stroke::new(1.0, BORDER);
+    let mut visuals = if light {
+        egui::Visuals::light()
+    } else {
+        egui::Visuals::dark()
+    };
+    visuals.override_text_color = Some(pal.text);
+    visuals.panel_fill = pal.canvas;
+    visuals.window_fill = pal.surface;
+    visuals.window_stroke = Stroke::new(1.0, pal.border);
     visuals.window_rounding = Rounding::same(12.0);
     visuals.window_shadow = Shadow {
         offset: Vec2::new(0.0, 12.0),
@@ -90,26 +155,34 @@ pub fn apply_theme(ctx: &egui::Context) {
         spread: 0.0,
         color: Color32::from_black_alpha(120),
     };
-    visuals.extreme_bg_color = Color32::from_rgb(0x0C, 0x0E, 0x14);
-    visuals.faint_bg_color = Color32::from_rgb(0x14, 0x17, 0x20);
+    visuals.extreme_bg_color = if light {
+        Color32::WHITE
+    } else {
+        Color32::from_rgb(0x0C, 0x0E, 0x14)
+    };
+    visuals.faint_bg_color = pal.elevated;
     visuals.selection = egui::style::Selection {
         bg_fill: Color32::from_rgba_unmultiplied(0x63, 0xE2, 0xFF, 70),
         stroke: Stroke::new(1.0, ACCENT),
     };
     let inactive = egui::style::WidgetVisuals {
-        bg_fill: ELEVATED,
-        weak_bg_fill: ELEVATED,
-        bg_stroke: Stroke::new(1.0, BORDER),
+        bg_fill: pal.elevated,
+        weak_bg_fill: pal.elevated,
+        bg_stroke: Stroke::new(1.0, pal.border),
         rounding: Rounding::same(7.0),
-        fg_stroke: Stroke::new(1.0, TEXT),
+        fg_stroke: Stroke::new(1.0, pal.text),
         expansion: 0.0,
     };
     let hovered = egui::style::WidgetVisuals {
-        bg_fill: HOVER,
-        weak_bg_fill: HOVER,
-        bg_stroke: Stroke::new(1.0, Color32::from_white_alpha(40)),
+        bg_fill: pal.hover,
+        weak_bg_fill: pal.hover,
+        bg_stroke: Stroke::new(1.0, if light {
+            Color32::from_black_alpha(40)
+        } else {
+            Color32::from_white_alpha(40)
+        }),
         rounding: Rounding::same(7.0),
-        fg_stroke: Stroke::new(1.0, Color32::WHITE),
+        fg_stroke: Stroke::new(1.0, pal.text),
         expansion: 0.0,
     };
     visuals.widgets.noninteractive = inactive;
@@ -119,7 +192,6 @@ pub fn apply_theme(ctx: &egui::Context) {
     visuals.widgets.open = inactive;
     style.visuals = visuals;
     ctx.set_style(style);
-    // Apply the display scale saved by Infinity Settings (100 = normal).
     let scale = config_value(&read_config(), "ui_scale", "100")
         .parse::<f32>()
         .unwrap_or(100.0)
@@ -128,16 +200,22 @@ pub fn apply_theme(ctx: &egui::Context) {
     ctx.set_zoom_factor(scale);
 }
 
+/// Applies the Infinity OS theme to the egui context based on configuration.
+pub fn apply_theme(ctx: &egui::Context) {
+    apply_theme_light(ctx, resolve_light(&read_config(), "theme_settings"));
+}
+
 /// A card with the Windows 11 settings style: rounded surface, thin border.
 pub fn card(ui: &mut egui::Ui, title: &str, add_contents: impl FnOnce(&mut egui::Ui)) {
+    let pal = palette();
     egui::Frame::none()
-        .fill(SURFACE)
+        .fill(pal.surface)
         .rounding(Rounding::same(10.0))
-        .stroke(Stroke::new(1.0, BORDER))
+        .stroke(Stroke::new(1.0, pal.border))
         .inner_margin(Margin::same(16.0))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(egui::RichText::new(title).size(15.5).strong());
+            ui.label(egui::RichText::new(title).size(15.5).strong().color(pal.text));
             ui.add_space(4.0);
             add_contents(ui);
         });
@@ -145,15 +223,17 @@ pub fn card(ui: &mut egui::Ui, title: &str, add_contents: impl FnOnce(&mut egui:
 }
 
 pub fn section_title(ui: &mut egui::Ui, title: &str, subtitle: &str) {
-    ui.label(egui::RichText::new(title).size(24.0).strong());
-    ui.label(egui::RichText::new(subtitle).color(TEXT_DIM).size(12.5));
+    let pal = palette();
+    ui.label(egui::RichText::new(title).size(24.0).strong().color(pal.text));
+    ui.label(egui::RichText::new(subtitle).color(pal.text_dim).size(12.5));
     ui.add_space(12.0);
 }
 
 pub fn button(ui: &mut egui::Ui, text: &str) -> bool {
+    let pal = palette();
     ui.add(
-        egui::Button::new(egui::RichText::new(text).size(13.0))
-            .fill(ELEVATED)
+        egui::Button::new(egui::RichText::new(text).size(13.0).color(pal.text))
+            .fill(pal.elevated)
             .min_size(Vec2::new(86.0, 32.0)),
     )
     .clicked()
@@ -162,7 +242,7 @@ pub fn button(ui: &mut egui::Ui, text: &str) -> bool {
 pub fn primary_button(ui: &mut egui::Ui, text: &str, enabled: bool) -> bool {
     ui.add_enabled(
         enabled,
-        egui::Button::new(egui::RichText::new(text).size(13.0).strong())
+        egui::Button::new(egui::RichText::new(text).size(13.0).strong().color(Color32::WHITE))
             .fill(ACCENT_BLUE)
             .min_size(Vec2::new(92.0, 32.0)),
     )
@@ -452,7 +532,11 @@ pub fn paint_badge(painter: &egui::Painter, rect: egui::Rect, icon: BadgeIcon) {
     );
     let c = rect.center();
     let s = rect.width().min(rect.height()) / 24.0;
-    let white = Color32::from_rgb(0xF4, 0xF7, 0xFD);
+    let white = if light_mode() {
+        color
+    } else {
+        Color32::from_rgb(0xF4, 0xF7, 0xFD)
+    };
     let st = Stroke::new((1.7 * s).max(1.1), white);
     let dot = |x: f32, y: f32, r: f32| {
         painter.circle_filled(c + egui::Vec2::new(x * s, y * s), r * s, white);
@@ -578,12 +662,12 @@ pub fn paint_badge(painter: &egui::Painter, rect: egui::Rect, icon: BadgeIcon) {
 
 /// Green/gray status pill: a colored dot plus a short label.
 pub fn status_pill(ui: &mut egui::Ui, label: &str, active: bool) {
-    let color = if active { ACCENT_GREEN } else { TEXT_DIM };
     let text = format!("{}  {}", if active { "Active" } else { "Inactive" }, label);
-    let galley = ui.painter().layout_no_wrap(text, egui::FontId::proportional(12.0), TEXT);
+    let galley = ui.painter().layout_no_wrap(text, egui::FontId::proportional(12.0), palette().text);
     let size = egui::vec2(galley.size().x + 34.0, 26.0);
     let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
     let p = ui.painter();
+    let color = if active { ACCENT_GREEN } else { palette().text_dim };
     p.rect_filled(
         rect,
         Rounding::same(13.0),
@@ -594,8 +678,8 @@ pub fn status_pill(ui: &mut egui::Ui, label: &str, active: bool) {
         Rounding::same(13.0),
         Stroke::new(1.0, Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 160)),
     );
-    p.circle_filled(egui::pos2(rect.left() + 14.0, rect.center().y), 4.0, color);
-    p.galley(egui::pos2(rect.left() + 24.0, rect.center().y - galley.size().y / 2.0), galley, TEXT);
+    p.circle_filled(egui::pos2(rect.left() + 14.0, rect.center().y), 4.0, if active { ACCENT_GREEN } else { palette().text_dim });
+    p.galley(egui::pos2(rect.left() + 24.0, rect.center().y - galley.size().y / 2.0), galley, palette().text);
 }
 
 /// Horizontal usage bar (0.0..=1.0) with rounded ends.
@@ -603,7 +687,7 @@ pub fn usage_bar(ui: &mut egui::Ui, ratio: f32, color: Color32) {
     let width = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 7.0), egui::Sense::hover());
     let p = ui.painter();
-    p.rect_filled(rect, Rounding::same(3.5), Color32::from_white_alpha(22));
+    p.rect_filled(rect, Rounding::same(3.5), if light_mode() { Color32::from_black_alpha(22) } else { Color32::from_white_alpha(22) });
     let filled = rect.width() * ratio.clamp(0.0, 1.0);
     if filled > 0.5 {
         p.rect_filled(
@@ -623,9 +707,9 @@ pub fn stat_tile(
     bar: Option<(f32, Color32)>,
 ) {
     egui::Frame::none()
-        .fill(ELEVATED)
+        .fill(palette().elevated)
         .rounding(Rounding::same(9.0))
-        .stroke(Stroke::new(1.0, BORDER))
+        .stroke(Stroke::new(1.0, palette().border))
         .inner_margin(Margin::same(12.0))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -634,9 +718,9 @@ pub fn stat_tile(
                 paint_badge(ui.painter(), badge_rect, icon);
                 ui.add_space(2.0);
                 ui.vertical(|ui| {
-                    ui.label(RichText::new(label).size(11.0).color(TEXT_DIM));
+                    ui.label(RichText::new(label).size(11.0).color(palette().text_dim));
                     ui.add(
-                        egui::Label::new(RichText::new(value).size(13.5).strong().color(TEXT))
+                        egui::Label::new(RichText::new(value).size(13.5).strong().color(palette().text))
                             .wrap(),
                     );
                 });
@@ -650,11 +734,13 @@ pub fn stat_tile(
 
 /// Command output in a neat box that only appears when there is text. It is
 /// collapsed by default so raw CLI lines do not fill the page.
+/// Command output in a neat box that only appears when there is text. It is
+/// collapsed by default so raw CLI lines do not fill the page.
 pub fn collapsible_output(ui: &mut egui::Ui, id_salt: &str, title: &str, text: &str) {
     if text.trim().is_empty() {
         return;
     }
-    egui::CollapsingHeader::new(RichText::new(title).size(12.5).color(TEXT_DIM))
+    egui::CollapsingHeader::new(RichText::new(title).size(12.5).color(palette().text_dim))
         .id_salt(id_salt)
         .default_open(false)
         .show(ui, |ui| {
@@ -670,29 +756,91 @@ pub fn collapsible_output(ui: &mut egui::Ui, id_salt: &str, title: &str, text: &
 /// Small dark command-output box used by `collapsible_output`.
 pub fn monospace(ui: &mut egui::Ui, text: &str) {
     egui::Frame::none()
-        .fill(Color32::from_rgb(0x0B, 0x0E, 0x15))
+        .fill(if light_mode() { Color32::from_rgb(0xED, 0xF0, 0xF7) } else { Color32::from_rgb(0x0B, 0x0E, 0x15) })
         .rounding(Rounding::same(7.0))
         .inner_margin(Margin::same(10.0))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.add(
-                egui::Label::new(RichText::new(text).monospace().size(11.5).color(TEXT)).wrap(),
+                egui::Label::new(RichText::new(text).monospace().size(11.5).color(palette().text)).wrap(),
             );
         });
 }
 
 /// A permission/preference row: checkbox, title and short description.
+/// Win11-style menu check item without dot/radio/unicode check.
+pub fn menu_check_item(ui: &mut egui::Ui, selected: bool, label: &str) -> bool {
+    let height = 32.0;
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), egui::Sense::click());
+    let p = ui.painter();
+    let hover_fill = if resp.hovered() { palette().hover } else { Color32::TRANSPARENT };
+    p.rect_filled(rect, Rounding::same(6.0), hover_fill);
+    if selected {
+        let accent_tint = Color32::from_rgba_unmultiplied(0x3B, 0x82, 0xF6, if light_mode() { 36 } else { 56 });
+        p.rect_filled(rect, Rounding::same(6.0), accent_tint);
+        let center = egui::pos2(rect.left() + 16.0, rect.center().y);
+        let check_points = vec![
+            center + egui::Vec2::new(-5.0, 0.0),
+            center + egui::Vec2::new(-1.5, 3.5),
+            center + egui::Vec2::new(5.0, -3.5),
+        ];
+        p.add(egui::Shape::line(check_points, Stroke::new(2.0, ACCENT_BLUE)));
+    }
+    p.text(
+        rect.left_center() + egui::Vec2::new(32.0, 0.0),
+        egui::Align2::LEFT_CENTER,
+        label,
+        egui::FontId::proportional(13.0),
+        palette().text,
+    );
+    resp.clicked()
+}
+
+/// Toggle switch with pill background and sliding knob.
+pub fn toggle_switch(ui: &mut egui::Ui, checked: &mut bool) -> bool {
+    let size = egui::vec2(42.0, 22.0);
+    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+    let p = ui.painter();
+    let pill_fill = if *checked { ACCENT_BLUE } else { palette().elevated };
+    let pill_stroke = if !*checked { Stroke::new(1.0, palette().border) } else { Stroke::NONE };
+    p.rect_filled(rect, Rounding::same(11.0), pill_fill);
+    p.rect_stroke(rect, Rounding::same(11.0), pill_stroke);
+    let knob_center_x = if *checked { rect.right() - 11.0 } else { rect.left() + 11.0 };
+    let knob_center = egui::pos2(knob_center_x, rect.center().y);
+    let knob_fill = if *checked { Color32::WHITE } else { palette().text_dim };
+    p.circle_filled(knob_center, 8.0, knob_fill);
+    if *checked {
+        let check_points = vec![
+            knob_center + egui::Vec2::new(-3.0, 0.0),
+            knob_center + egui::Vec2::new(-1.0, 2.0),
+            knob_center + egui::Vec2::new(2.0, -2.0),
+        ];
+        p.add(egui::Shape::line(check_points, Stroke::new(1.6, ACCENT_BLUE)));
+    }
+    if resp.clicked() {
+        *checked = !*checked;
+        true
+    } else {
+        false
+    }
+}
+
+/// A permission/preference row: title, description and toggle switch.
 pub fn toggle_row(ui: &mut egui::Ui, checked: &mut bool, title: &str, description: &str) -> bool {
     let mut changed = false;
     egui::Frame::none()
-        .fill(ELEVATED)
+        .fill(palette().elevated)
         .rounding(Rounding::same(8.0))
         .inner_margin(Margin::symmetric(12.0, 9.0))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            changed = ui.checkbox(checked, RichText::new(title).size(13.0)).changed();
-            ui.add_space(2.0);
-            ui.label(RichText::new(description).size(11.0).color(TEXT_DIM));
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(title).size(13.0).color(palette().text));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    changed = toggle_switch(ui, checked);
+                });
+            });
+            ui.label(RichText::new(description).size(11.0).color(palette().text_dim));
         });
     ui.add_space(4.0);
     changed

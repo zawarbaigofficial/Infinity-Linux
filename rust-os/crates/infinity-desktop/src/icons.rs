@@ -74,8 +74,8 @@ impl IconKind {
             IconKind::Monitor => &["infinity-task-manager", "utilities-system-monitor"],
             IconKind::Software => &["org.gnome.Software", "gnome-software", "software-store"],
             IconKind::Settings => &["infinity-settings", "org.gnome.Settings", "preferences-system"],
-            IconKind::Screenshot => &["infinity-screenshot", "applets-screenshots"],
-            IconKind::Trash => &["infinity-trash", "user-trash"],
+            IconKind::Screenshot => &["infinity-screenshot", "applets-screenshots", "org.gnome.Screenshot", "gnome-screenshot"],
+            IconKind::Trash => &["infinity-trash", "user-trash-full", "user-trash"],
             IconKind::Installer | IconKind::Generic => &[],
         }
     }
@@ -99,10 +99,12 @@ impl IconKind {
     }
 
     /// Keep our own bundled artwork for these instead of a system icon.
+    // NOTE: Never install bundled PNGs under system icon names.
     fn prefers_bundled(self) -> bool {
         matches!(
             self,
-            IconKind::Notepad
+            IconKind::Terminal
+                | IconKind::Notepad
                 | IconKind::ThisPc
                 | IconKind::Network
                 | IconKind::Screenshot
@@ -196,9 +198,37 @@ fn decode_resized(bytes: &[u8], w: u32, h: u32) -> Option<ColorImage> {
     let image = image::load_from_memory(bytes).ok()?;
     let resized = image.resize_exact(w, h, image::imageops::FilterType::Lanczos3);
     let rgba = resized.to_rgba8();
+    let pixels = rgba.as_raw();
+    let total_pixels = (w * h) as usize;
+    if total_pixels > 0 {
+        let mut opaque_count = 0usize;
+        let mut alpha_visible = 0usize;
+        let mut near_white_count = 0usize;
+        let mut i = 0;
+        while i < pixels.len() {
+            let r = pixels[i];
+            let g = pixels[i + 1];
+            let b = pixels[i + 2];
+            let a = pixels[i + 3];
+            if a > 16 {
+                alpha_visible += 1;
+                opaque_count += 1;
+                if r > 245 && g > 245 && b > 245 {
+                    near_white_count += 1;
+                }
+            }
+            i += 4;
+        }
+        if opaque_count == 0 || (alpha_visible as f32 / total_pixels as f32) < 0.02 {
+            return None;
+        }
+        if (near_white_count as f32 / opaque_count as f32) > 0.98 {
+            return None;
+        }
+    }
     Some(ColorImage::from_rgba_unmultiplied(
         [w as usize, h as usize],
-        rgba.as_raw(),
+        pixels,
     ))
 }
 
@@ -254,20 +284,26 @@ impl IconSet {
         }
         let px = size_px.clamp(16, 512);
         let key = kind.slug().to_string();
-        if self.cache.contains_key(&(key.clone(), px)) {
-            return self.make_texture(ctx, key, px, &[]);
+        if let Some(tex) = self.cache.get(&(key.clone(), px)) {
+            return Some(tex.clone());
         }
-        let mut bytes: Option<Vec<u8>> = None;
+        let mut candidates = Vec::new();
         if !kind.prefers_bundled() {
             for name in kind.names() {
                 if let Some(found) = find_icon_file(name) {
-                    bytes = Some(found);
-                    break;
+                    candidates.push(found);
                 }
             }
         }
-        let bytes = bytes.or_else(|| kind.bundled().map(|b| b.to_vec()))?;
-        self.make_texture(ctx, key, px, &bytes)
+        if let Some(bundled) = kind.bundled() {
+            candidates.push(bundled.to_vec());
+        }
+        for bytes in candidates {
+            if let Some(tex) = self.make_texture(ctx, key.clone(), px, &bytes) {
+                return Some(tex);
+            }
+        }
+        None
     }
 
     /// Texture for an icon name or path from a `.desktop` entry (`Icon=`).
@@ -320,6 +356,9 @@ impl IconSet {
             (IconKind::Software, app.contains("gnome-software") || title.contains("software")),
             (IconKind::Settings, app.contains("settings")),
             (IconKind::Monitor, app.contains("task-manager") || title.contains("task manager")),
+            (IconKind::Screenshot, app.contains("screenshot") || title.contains("screenshot")),
+            (IconKind::Trash, app.contains("trash") || app.contains("recycle") || title.contains("trash") || title.contains("recycle")),
+            (IconKind::ThisPc, app.contains("thispc") || app.contains("this-pc") || title.contains("this pc") || title.contains("computer")),
         ];
         for (kind, hit) in known {
             if hit {

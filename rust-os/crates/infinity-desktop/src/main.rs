@@ -13,7 +13,7 @@
 
 use infinity_desktop::apps::{
     app_entry, app_from_slug, app_slug, icon_px, launch_external, launch_settings_page,
-    paint_icon, paint_label_shadow, AppEntry, AppId, DESKTOP_APPS, TASKBAR_H,
+    paint_icon, AppEntry, AppId, DESKTOP_APPS, TASKBAR_H,
 };
 use infinity_desktop::icons::{self, IconSet};
 use infinity_desktop::system::{self, DesktopPrefs};
@@ -38,6 +38,68 @@ fn log(msg: &str) {
 }
 
 // Desktop icon order file lives in the desktop user's home folder.
+fn draw_menu_icon(painter: &egui::Painter, center: Pos2, kind: &str, color: Color32) {
+    let s = 14.0;
+    let r = Rect::from_center_size(center, Vec2::splat(s));
+    match kind {
+        "folder" => {
+            let rect = Rect::from_min_max(r.min + Vec2::new(0.0, 3.0), r.max);
+            painter.rect_filled(rect, Rounding::same(2.0), color);
+            painter.rect_filled(Rect::from_min_max(rect.min, rect.min + Vec2::new(6.0, 3.0)), Rounding::same(1.0), color);
+        }
+        "doc" => {
+            painter.rect_filled(r, Rounding::same(2.0), color);
+            let line_color = Color32::from_black_alpha(100);
+            painter.line_segment([r.min + Vec2::new(3.0, 4.0), r.min + Vec2::new(11.0, 4.0)], Stroke::new(1.0, line_color));
+            painter.line_segment([r.min + Vec2::new(3.0, 7.0), r.min + Vec2::new(11.0, 7.0)], Stroke::new(1.0, line_color));
+            painter.line_segment([r.min + Vec2::new(3.0, 10.0), r.min + Vec2::new(9.0, 10.0)], Stroke::new(1.0, line_color));
+        }
+        "terminal" => {
+            painter.rect_filled(r, Rounding::same(2.5), Color32::from_rgb(20, 24, 33));
+            painter.line_segment([r.min + Vec2::new(3.0, 3.0), r.min + Vec2::new(7.0, 7.0)], Stroke::new(1.2, color));
+            painter.line_segment([r.min + Vec2::new(3.0, 11.0), r.min + Vec2::new(7.0, 7.0)], Stroke::new(1.2, color));
+            painter.line_segment([r.min + Vec2::new(8.0, 11.0), r.min + Vec2::new(12.0, 11.0)], Stroke::new(1.2, color));
+        }
+        "wallpaper" => {
+            painter.rect_stroke(r, Rounding::same(2.0), Stroke::new(1.0, color));
+            painter.circle_filled(r.min + Vec2::new(4.5, 4.5), 2.0, color);
+            painter.line_segment([r.min + Vec2::new(2.0, 11.0), r.min + Vec2::new(6.0, 7.0)], Stroke::new(1.0, color));
+            painter.line_segment([r.min + Vec2::new(6.0, 7.0), r.min + Vec2::new(11.0, 11.0)], Stroke::new(1.0, color));
+        }
+        "display" => {
+            let monitor = Rect::from_min_max(r.min, r.min + Vec2::new(14.0, 10.0));
+            painter.rect_stroke(monitor, Rounding::same(1.5), Stroke::new(1.0, color));
+            painter.line_segment([Pos2::new(r.center().x - 1.0, monitor.bottom()), Pos2::new(r.center().x - 1.0, r.bottom())], Stroke::new(1.0, color));
+            painter.line_segment([Pos2::new(r.center().x - 4.0, r.bottom()), Pos2::new(r.center().x + 3.0, r.bottom())], Stroke::new(1.0, color));
+        }
+        "screenshot" => {
+            let body = Rect::from_min_max(r.min + Vec2::new(0.0, 3.0), r.max);
+            painter.rect_filled(body, Rounding::same(2.0), color);
+            painter.rect_filled(Rect::from_min_max(r.min + Vec2::new(4.0, 1.0), r.min + Vec2::new(10.0, 3.0)), Rounding::same(1.0), color);
+            painter.circle_filled(body.center(), 3.0, Color32::from_rgb(30, 34, 45));
+        }
+        "drives" => {
+            painter.rect_stroke(r, Rounding::same(3.0), Stroke::new(1.0, color));
+            painter.circle_filled(r.min + Vec2::new(11.0, 4.0), 1.5, color);
+            painter.circle_filled(r.min + Vec2::new(11.0, 8.0), 1.5, color);
+        }
+        "refresh" => {
+            theme::draw_restart(painter, center, color);
+        }
+        "open" => {
+            painter.line_segment([r.min + Vec2::new(4.0, 2.0), r.min + Vec2::new(4.0, 12.0)], Stroke::new(1.5, color));
+            painter.line_segment([r.min + Vec2::new(4.0, 2.0), r.min + Vec2::new(12.0, 7.0)], Stroke::new(1.5, color));
+            painter.line_segment([r.min + Vec2::new(4.0, 12.0), r.min + Vec2::new(12.0, 7.0)], Stroke::new(1.5, color));
+        }
+        "select" => {
+            let box_rect = Rect::from_center_size(center, Vec2::splat(12.0));
+            painter.rect_stroke(box_rect, Rounding::same(2.0), Stroke::new(1.0, color));
+            theme::draw_check(painter, box_rect.center(), color);
+        }
+        _ => {}
+    }
+}
+
 fn icon_order_file() -> String {
     format!(
         "{}/.config/infinity-desktop/desktop_order.conf",
@@ -143,8 +205,9 @@ struct DesktopApp {
 impl DesktopApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         theme::apply(&cc.egui_ctx);
-        egui_extras::install_image_loaders(&cc.egui_ctx);
         let prefs = system::load_prefs();
+        theme::apply_mode(&cc.egui_ctx, prefs.desktop_light());
+        egui_extras::install_image_loaders(&cc.egui_ctx);
         let applied_scale = (prefs.ui_scale as f32 / 100.0).clamp(0.75, 2.0);
         cc.egui_ctx.set_zoom_factor(applied_scale);
         Self {
@@ -324,10 +387,7 @@ impl DesktopApp {
             .icons
             .texture(ui.ctx(), app.icon, icon_px(ui.ctx(), icon_rect));
         paint_icon(ui, icon_rect, tex.as_ref(), app.icon);
-        // Soft dark pill + shadow so white labels stay readable on bright
-        // wallpapers (for example Sunset). Long names wrap to a second line
-        // inside the cell instead of being clipped.
-        let label_font = FontId::proportional(11.5);
+        let label_font = FontId::proportional(12.0);
         let galley = painter.layout(
             app.name.to_string(),
             label_font,
@@ -338,21 +398,18 @@ impl DesktopApp {
             rect.center().x,
             rect.bottom() - 8.0 - galley.size().y * 0.5,
         );
-        let pill = Rect::from_center_size(
-            label_pos,
-            Vec2::new(
-                (galley.size().x + 12.0).min(rect.width() + 4.0),
-                galley.size().y + 4.0,
-            ),
-        );
-        painter.rect_filled(pill, Rounding::same(5.0), Color32::from_black_alpha(130));
         let text_top_left = label_pos - galley.size() * 0.5;
         painter.galley(
             text_top_left + Vec2::new(0.0, 1.0),
             galley.clone(),
-            Color32::from_black_alpha(190),
+            Color32::from_rgba_unmultiplied(0, 0, 0, 160),
         );
-        painter.galley(text_top_left, galley, Color32::from_rgb(0xF4, 0xF7, 0xFD));
+        painter.galley(
+            text_top_left + Vec2::new(1.0, 1.0),
+            galley.clone(),
+            Color32::from_rgba_unmultiplied(0, 0, 0, 90),
+        );
+        painter.galley(text_top_left, galley, Color32::WHITE);
         if resp.clicked() {
             self.context_menu = None;
             self.selected_icon = Some(app.id);
@@ -397,13 +454,24 @@ impl DesktopApp {
                 let tex = self.icons.texture(ctx, app.icon, icon_px(ctx, ghost_icon));
                 paint_icon(ui, ghost_icon, tex.as_ref(), app.icon);
                 let painter = ui.painter().clone();
-                paint_label_shadow(
-                    &painter,
-                    Pos2::new(p.x, p.y + 34.0),
-                    app.name,
-                    FontId::proportional(11.5),
+                let ghost_galley = painter.layout(
+                    app.name.to_string(),
+                    FontId::proportional(12.0),
                     Color32::WHITE,
+                    96.0,
                 );
+                let ghost_text_pos = Pos2::new(p.x, p.y + 34.0) - ghost_galley.size() * 0.5;
+                painter.galley(
+                    ghost_text_pos + Vec2::new(0.0, 1.0),
+                    ghost_galley.clone(),
+                    Color32::from_rgba_unmultiplied(0, 0, 0, 160),
+                );
+                painter.galley(
+                    ghost_text_pos + Vec2::new(1.0, 1.0),
+                    ghost_galley.clone(),
+                    Color32::from_rgba_unmultiplied(0, 0, 0, 90),
+                );
+                painter.galley(ghost_text_pos, ghost_galley, Color32::WHITE);
             }
             let released = ctx.input(|i| i.pointer.any_released());
             if released {
@@ -465,8 +533,9 @@ impl DesktopApp {
         let Some((raw_pos, target)) = self.context_menu.clone() else {
             return;
         };
-        let width = 232.0;
-        let height = if target.is_some() { 104.0 } else { 314.0 };
+        let pal = theme::palette(self.prefs.menus_light());
+        let width = 248.0;
+        let height = if target.is_some() { 96.0 } else { 340.0 };
         let pos = Pos2::new(
             raw_pos.x.clamp(8.0, (screen.right() - width - 8.0).max(8.0)),
             raw_pos.y.clamp(8.0, (screen.bottom() - TASKBAR_H - height - 8.0).max(8.0)),
@@ -476,39 +545,46 @@ impl DesktopApp {
             .order(egui::Order::Tooltip)
             .fixed_pos(pos)
             .show(ctx, |ui| {
-                egui::Frame::none()
-                    .fill(Color32::from_rgba_unmultiplied(18, 22, 34, 246))
-                    .rounding(Rounding::same(10.0))
-                    .stroke(Stroke::new(1.0, theme::BORDER_STRONG))
-                    .inner_margin(egui::Margin::symmetric(6.0, 8.0))
-                    .show(ui, |ui| {
-                        ui.set_width(width - 12.0);
-                        let mut item = |ui: &mut egui::Ui, label: &str, key: &'static str| {
-                            let resp = ui.add_sized(
-                                [ui.available_width(), 32.0],
-                                egui::Button::new(RichText::new(label).size(12.5))
-                                    .fill(Color32::TRANSPARENT)
-                                    .rounding(Rounding::same(6.0)),
-                            );
-                            if resp.clicked() {
-                                action = Some(key);
-                            }
-                        };
-                        if let Some(id) = target {
-                            let name = app_entry(id).name;
-                            item(ui, &format!("Open {name}"), "open");
-                            item(ui, "Select", "select");
-                        } else {
-                            item(ui, "New folder", "new_folder");
-                            item(ui, "New document", "new_doc");
-                            item(ui, "Open Terminal", "terminal");
-                            item(ui, "Change wallpaper", "wallpaper");
-                            item(ui, "Display settings", "settings");
-                            item(ui, "Take screenshot", "screenshot");
-                            item(ui, "This PC (disks)", "drives");
-                            item(ui, "Refresh desktop", "refresh");
+                theme::menu_frame(&pal).show(ui, |ui| {
+                    ui.set_width(width);
+                    let mut item = |ui: &mut egui::Ui, label: &str, kind: &str, key: &'static str| {
+                        let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 34.0), egui::Sense::click());
+                        let painter = ui.painter();
+                        if resp.hovered() {
+                            painter.rect_filled(rect, Rounding::same(7.0), pal.menu_hover);
                         }
-                    });
+                        draw_menu_icon(painter, Pos2::new(rect.left() + 19.0, rect.center().y), kind, pal.text);
+                        painter.text(
+                            Pos2::new(rect.left() + 38.0, rect.center().y),
+                            egui::Align2::LEFT_CENTER,
+                            label,
+                            FontId::proportional(12.5),
+                            pal.text,
+                        );
+                        if resp.clicked() {
+                            action = Some(key);
+                        }
+                    };
+                    let sep = |ui: &mut egui::Ui| {
+                        theme::menu_separator(ui, &pal);
+                    };
+                    if let Some(id) = target {
+                        let name = app_entry(id).name;
+                        item(ui, &format!("Open {name}"), "open", "open");
+                        item(ui, "Select", "select", "select");
+                    } else {
+                        item(ui, "New folder", "folder", "new_folder");
+                        item(ui, "New document", "doc", "new_doc");
+                        sep(ui);
+                        item(ui, "Open Terminal", "terminal", "terminal");
+                        item(ui, "Change wallpaper", "wallpaper", "wallpaper");
+                        item(ui, "Display settings", "display", "settings");
+                        sep(ui);
+                        item(ui, "Take screenshot", "screenshot", "screenshot");
+                        item(ui, "This PC (disks)", "drives", "drives");
+                        item(ui, "Refresh desktop", "refresh", "refresh");
+                    }
+                });
             });
         if let Some(key) = action {
             self.context_menu = None;
@@ -561,7 +637,11 @@ impl eframe::App for DesktopApp {
             .unwrap_or(0);
         if now != self.last_tick {
             self.last_tick = now;
+            let old_desktop_light = self.prefs.desktop_light();
             self.prefs = system::load_prefs();
+            if self.prefs.desktop_light() != old_desktop_light {
+                theme::apply_mode(ctx, self.prefs.desktop_light());
+            }
             let scale = (self.prefs.ui_scale as f32 / 100.0).clamp(0.75, 2.0);
             if (self.applied_scale - scale).abs() > 0.001 {
                 ctx.set_zoom_factor(scale);
@@ -610,6 +690,7 @@ impl eframe::App for DesktopApp {
         if let Some((msg, _)) = &self.toast {
             let msg = msg.clone();
             let screen = ctx.screen_rect();
+            let pal = theme::palette(self.prefs.menus_light());
             egui::Area::new(egui::Id::new("desktop-toast"))
                 .order(egui::Order::Tooltip)
                 .fixed_pos(Pos2::new(
@@ -618,13 +699,13 @@ impl eframe::App for DesktopApp {
                 ))
                 .show(ctx, |ui| {
                     egui::Frame::none()
-                        .fill(theme::ELEVATED)
-                        .rounding(Rounding::same(8.0))
-                        .stroke(Stroke::new(1.0, theme::BORDER_STRONG))
+                        .fill(pal.acrylic)
+                        .rounding(Rounding::same(10.0))
+                        .stroke(Stroke::new(1.0, pal.border_strong))
                         .inner_margin(egui::Margin::symmetric(14.0, 10.0))
                         .show(ui, |ui| {
                             ui.set_width(300.0);
-                            ui.label(RichText::new(msg).size(12.5).color(theme::TEXT));
+                            ui.label(RichText::new(msg).size(12.5).color(pal.text));
                         });
                 });
         }

@@ -74,6 +74,9 @@ fn parse_hex_color(text: &str) -> Option<Color32> {
     Some(Color32::from_rgb(r, g, b))
 }
 
+/// Whether the terminal should use a light theme
+fn terminal_light() -> bool { match crate::system::setting_value("theme_terminal").as_deref() { Some("light")=>true, Some("dark")=>false, _=>crate::system::setting_value("theme_mode").as_deref()==Some("light") } }
+
 fn load_terminal_prefs() -> TerminalPrefs {
     let mut prefs = TerminalPrefs::default();
     if let Ok(text) = fs::read_to_string(crate::system::config_file()) {
@@ -152,6 +155,8 @@ pub struct InfinityTerminal {
     tx: Sender<(u64, PtyEvent)>,
     rx: Receiver<(u64, PtyEvent)>,
     prefs: TerminalPrefs,
+    theme_light: bool,
+    theme_checked: Option<std::time::Instant>,
 }
 
 impl InfinityTerminal {
@@ -170,6 +175,8 @@ impl InfinityTerminal {
             tx,
             rx,
             prefs: load_terminal_prefs(),
+            theme_light: terminal_light(),
+            theme_checked: None,
         }
     }
 
@@ -351,12 +358,26 @@ impl InfinityTerminal {
         let mut restore_from_max = false;
         let mut new_prefs = self.prefs.clone();
         let mut save_prefs = false;
-        let viewport_bg = parse_hex_color(&self.prefs.bg).unwrap_or(theme::TERMINAL_BG);
+        if self.theme_checked.map(|t| t.elapsed().as_secs() >= 1).unwrap_or(true) {
+            self.theme_light = terminal_light();
+            self.theme_checked = Some(std::time::Instant::now());
+        }
+        // theme_terminal light only overrides the untouched default colours;
+        // explicit terminal_fg/terminal_bg choices always win.
+        let (effective_fg, effective_bg) = if self.theme_light
+            && self.prefs.fg == DEFAULT_FG
+            && self.prefs.bg == DEFAULT_BG
+        {
+            ("#1B2230".to_string(), "#F7F8FC".to_string())
+        } else {
+            (self.prefs.fg.clone(), self.prefs.bg.clone())
+        };
+        let viewport_bg = parse_hex_color(&effective_bg).unwrap_or(theme::TERMINAL_BG);
 
         let tabs = &mut self.tabs;
         let self_font_size = self.prefs.font_size;
-        let self_fg = self.prefs.fg.clone();
-        let self_bg = self.prefs.bg.clone();
+        let self_fg = effective_fg;
+        let self_bg = effective_bg;
         let active = self.active;
         let maximized = self.maximized;
         let settings_open = self.settings_open;

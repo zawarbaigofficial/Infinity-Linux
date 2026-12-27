@@ -38,10 +38,47 @@ export WEBKIT_DISABLE_COMPOSITING_MODE=1
 # Do NOT set WAYLAND_DISPLAY here: labwc must create the real DRM/Wayland
 # backend itself. It exports WAYLAND_DISPLAY to every app it starts.
 
+SPLASH_ACTIVE=0
+SPLASH_LOG=/run/infinity-boot.log
+SPLASH_PIDFILE=/run/infinity-splash.pid
+
+# Esc toggles splash<->boot-log text.
+# Serial ttyS0 logging preserved for CI.
+# Fail-safe: splash failure never breaks boot/session.
+# Compositor/login gate GUI must not fight splash.
 log() {
-  echo "infinity-session: $*"
+  echo "infinity-session: $*" >> "$SPLASH_LOG" 2>/dev/null || true
   echo "infinity-session: $*" >> /dev/ttyS0 2>/dev/null || true
+  if [ "${SPLASH_ACTIVE:-0}" = 0 ]; then
+    echo "infinity-session: $*"
+  fi
 }
+
+start_splash() {
+  if [ -x /usr/bin/infinity-splash ] && /usr/bin/infinity-splash enabled 2>/dev/null && [ -c /dev/tty0 ]; then
+    mkdir -p /run 2>/dev/null || true
+    : >> "$SPLASH_LOG" 2>/dev/null || true
+    /usr/bin/infinity-splash run --tty /dev/tty0 --log "$SPLASH_LOG" --pidfile "$SPLASH_PIDFILE" </dev/null >/dev/null 2>&1 &
+    splash_pid=$!
+    sleep 0.2
+    if kill -0 "$splash_pid" 2>/dev/null; then
+      SPLASH_ACTIVE=1
+    else
+      SPLASH_ACTIVE=0
+    fi
+  else
+    SPLASH_ACTIVE=0
+  fi
+}
+
+stop_splash() {
+  if [ "${SPLASH_ACTIVE:-0}" = 1 ]; then
+    /usr/bin/infinity-splash stop --pidfile "$SPLASH_PIDFILE" 2>/dev/null || true
+    SPLASH_ACTIVE=0
+  fi
+}
+
+start_splash || true
 
 # No init system applies these: block symlink, hardlink and file planting
 # attacks in /tmp and hide kernel addresses from normal users.
@@ -90,6 +127,7 @@ case "$DESKTOP_HOME" in /home/*) ;; *) DESKTOP_UID=0 ;; esac
 case "$DESKTOP_SHELL" in */nologin|*/false|'') DESKTOP_UID=0 ;; esac
 if [ -z "$DESKTOP_USER" ] || [ "$DESKTOP_UID" -lt 1000 ] || [ "$DESKTOP_UID" -ge 60000 ]; then
   log "error: no valid desktop user (user='${DESKTOP_USER}' uid=${DESKTOP_UID}); refusing to run the desktop as root"
+  stop_splash
   echo "Infinity OS could not find a valid desktop user account." > /dev/tty0 2>/dev/null || true
   echo "Dropping to a rescue shell on this console." > /dev/tty0 2>/dev/null || true
   exec /bin/sh </dev/tty0 >/dev/tty0 2>&1
@@ -157,7 +195,7 @@ prepare_labwc_config() {
   NETWORK_H=438
   X_NETWORK=$(( SCREEN_W - NETWORK_W - 14 ))
   Y_NETWORK=$(( Y_TASKBAR - 12 - NETWORK_H ))
-  Y_WINDOWMENU=$(( Y_TASKBAR - 12 - 236 ))
+  Y_WINDOWMENU=$(( Y_TASKBAR - 12 - 520 ))
   Y_WINDOWPICK=$(( Y_TASKBAR - 12 - 340 ))
   X_TOAST=$(( SCREEN_W - 360 - 14 ))
   Y_TOAST=$(( Y_TASKBAR - 10 - 54 ))
@@ -212,6 +250,11 @@ prepare_labwc_config() {
   [ "$(sed -n 's/^tap_click=//p' "$SETTINGS_CONF" 2>/dev/null | head -n1)" = "false" ] && TAP=no
   sed -i -e "s|<naturalScroll>[a-z]*</naturalScroll>|<naturalScroll>${NATURAL}</naturalScroll>|g" \
          -e "s|<tap>[a-z]*</tap>|<tap>${TAP}</tap>|g" "${labwc_dir}/rc.xml" 2>/dev/null || true
+  if grep -q '@[A-Z_]*@' "${labwc_dir}/rc.xml" 2>/dev/null; then
+    log "warning: unresolved @PLACEHOLDER@ found in generated labwc rc.xml"
+  fi
+  taskbar_style="$(sed -n 's/^taskbar_style=//p' "$SETTINGS_CONF" 2>/dev/null | head -n1)"
+  [ -n "$taskbar_style" ] && log "taskbar style setting: ${taskbar_style}"
   if [ "$DESKTOP_UID" != 0 ]; then
     chown -R "$DESKTOP_UID:$DESKTOP_GID" "${DESKTOP_HOME}/.config" 2>/dev/null || true
   fi
@@ -227,6 +270,7 @@ if [ "$DESKTOP_UID" != 0 ] && command -v setpriv >/dev/null 2>&1; then
   log "running the desktop as ${DESKTOP_USER} (setpriv)"
 elif [ "$DESKTOP_UID" != 0 ]; then
   log "error: setpriv is missing; refusing to run the desktop as root"
+  stop_splash
   echo "Infinity OS cannot drop privileges to the desktop user (setpriv missing)." > /dev/tty0 2>/dev/null || true
   exec /bin/sh </dev/tty0 >/dev/tty0 2>&1
 fi
@@ -681,6 +725,14 @@ panel_watchdog() {
         break
       fi
       now="$(date +%s)"
+      if [ $((now - started)) -gt 25 ] && [ ! -f "$heartbeat" ]; then
+        log "panel watchdog: infinity-panel heartbeat missing >25s after start (hung before first paint); restarting hung taskbar"
+        echo "infinity-panel: panel watchdog: heartbeat missing >25s after start; restarting hung taskbar" >> /tmp/infinity-desktop.log 2>/dev/null || true
+        kill_taskbar_pid "$panel_pid" TERM || true
+        sleep 2
+        kill_taskbar_pid "$panel_pid" KILL || true
+        break
+      fi
       if [ $((now - started)) -gt 20 ] && [ -f "$heartbeat" ]; then
         hb_mtime="$(stat -c %Y "$heartbeat" 2>/dev/null || echo 0)"
         case "$hb_mtime" in ''|*[!0-9]*) hb_mtime=0 ;; esac
@@ -788,6 +840,7 @@ run_compositor() {
     if kill -0 "$pid" 2>/dev/null; then
       log "${name} desktop is running (pid ${pid})"
     fi
+    stop_splash
     watchdog_pid=""
     if [ "$name" = "labwc" ]; then
       wl_sock=""
@@ -869,5 +922,6 @@ if command -v cage >/dev/null 2>&1; then
   fi
 fi
 
+stop_splash
 log "no compositor available; leaving a shell on the console"
 exec /bin/sh

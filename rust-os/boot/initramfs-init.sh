@@ -20,14 +20,47 @@ export PATH
 # /dev/console points at the last "console=" on the kernel command line. On a
 # laptop that can be ttyS0, which has no screen. Write to every console that
 # exists so messages always reach the built-in screen and the serial port.
-say() {
-  local wrote=0 c
-  for c in /dev/tty0 /dev/ttyS0; do
-    if [ -c "$c" ]; then
-      echo "$*" > "$c" 2>/dev/null && wrote=1
+# Splash state variables and helpers (Plymouth-like boot splash; Esc toggles log view)
+SPLASH_ACTIVE=0
+SPLASH_LOG=/run/infinity-boot.log
+SPLASH_PIDFILE=/run/infinity-splash.pid
+
+start_splash() {
+  if [ -x /bin/infinity-splash ] && /bin/infinity-splash enabled && [ -c /dev/tty0 ]; then
+    mkdir -p /run
+    : > "$SPLASH_LOG"
+    quiet_console
+    /bin/infinity-splash run --tty /dev/tty0 --log "$SPLASH_LOG" --pidfile "$SPLASH_PIDFILE" </dev/null >/dev/null 2>&1 &
+    sleep 0.2
+    if kill -0 $! 2>/dev/null; then
+      SPLASH_ACTIVE=1
+    else
+      SPLASH_ACTIVE=0
+      restore_console
     fi
-  done
-  if [ "$wrote" = 0 ]; then
+  fi
+}
+
+stop_splash() {
+  if [ "${SPLASH_ACTIVE:-0}" = 1 ] || [ -f "$SPLASH_PIDFILE" ]; then
+    /bin/infinity-splash stop --pidfile "$SPLASH_PIDFILE" || true
+    SPLASH_ACTIVE=0
+    restore_console
+  fi
+}
+
+say() {
+  local wrote=0
+  if [ "${SPLASH_ACTIVE:-0}" = 1 ]; then
+    echo "$*" >> "$SPLASH_LOG" 2>/dev/null || true
+  fi
+  if [ -c /dev/ttyS0 ]; then
+    echo "$*" > /dev/ttyS0 2>/dev/null && wrote=1
+  fi
+  if [ "${SPLASH_ACTIVE:-0}" = 0 ] && [ -c /dev/tty0 ]; then
+    echo "$*" > /dev/tty0 2>/dev/null && wrote=1
+  fi
+  if [ "$wrote" = 0 ] && [ "${SPLASH_ACTIVE:-0}" = 0 ]; then
     echo "$*" > /dev/console 2>/dev/null || true
   fi
 }
@@ -37,7 +70,7 @@ msg() { say "infinity-boot: $*"; }
 saved_printk=""
 quiet_console() {
   if [ -r /proc/sys/kernel/printk ] && [ -w /proc/sys/kernel/printk ]; then
-    saved_printk="$(cat /proc/sys/kernel/printk 2>/dev/null || true)"
+    [ -z "$saved_printk" ] && saved_printk="$(cat /proc/sys/kernel/printk 2>/dev/null || true)"
     # Only emergencies on the console while probing filesystem types, so
     # wrong-type mount attempts do not flood the laptop screen.
     echo "1 4 1 7" > /proc/sys/kernel/printk 2>/dev/null || true
@@ -54,6 +87,7 @@ restore_console() {
 # Never let PID 1 return or exit: the kernel panics with
 # "Attempted to kill init!" when PID 1 exits, even with code 0.
 rescue_shell() {
+  stop_splash
   msg "dropping to an interactive rescue shell (/bin/sh)"
   # The serial console gets a root shell only with infinity.debug=1 on the
   # kernel command line; the local screen keeps the rescue shell so a failed
@@ -74,6 +108,7 @@ rescue_shell() {
 }
 
 die() {
+  stop_splash
   restore_console
   msg "ERROR: $*"
   if [ -s /tmp/scan.log ]; then
@@ -100,6 +135,9 @@ mount -t tmpfs tmpfs /run 2>/dev/null || true
 if [ -c /dev/tty0 ]; then
   exec </dev/tty0 >/dev/tty0 2>&1
 fi
+
+# Start Plymouth-like boot animator
+start_splash || true
 
 # Load needed filesystem modules. isofs provides iso9660, exfat/vfat read the
 # Ventoy data partition, loop allows mounting an ISO file, squashfs+overlay
@@ -275,7 +313,9 @@ while [ "$tries" -lt 15 ]; do
   fi
   sleep 1
 done
-restore_console
+if [ "${SPLASH_ACTIVE:-0}" = 0 ]; then
+  restore_console
+fi
 
 if [ -z "$found" ]; then
   die "live image not found on any partition after ${tries} attempts"
@@ -326,6 +366,7 @@ fi
 mkdir -p /newroot/mnt/live-ro
 mount --bind /mnt/ro /newroot/mnt/live-ro 2>/dev/null || true
 
+stop_splash || true
 msg "switching to the live root (Infinity DE starts from /sbin/init)"
 exec switch_root /newroot /sbin/init
 

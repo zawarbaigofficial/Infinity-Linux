@@ -115,6 +115,33 @@ Rules:
 
 ## Work log
 
+### 2026-12-27 — infinity-lock login/lock screen enhancement
+- **Agent:** OSBuilder via Baig free models only (Gemini 3.5 Flash; NaraRouter mistral-medium-free small fix)
+- **Commit:** `pending`
+- **Changed:** infinity-lock login/lock screen enhancement on top of unpushed Win11 modernization: power menu now Sleep (UPower Suspend via zbus, refused with notice on live USB incl. normal lock via is_live_boot), Lock (clears password, notice), Restart/Shut down via existing infinity-power helper; keyboard Up/Down+Enter+Esc for menu, Esc clears password; prominent full-width Sign in/Unlock button under password box and live Enter Desktop button with hover ring/lighten, press pulse (also on Enter key), busy spinner; bigger clock with shadow + frosted date pill; blinking caret, hover/focus states; 480ms success transition (slide up + fade to blurred wallpaper, Welcome hint) only after PAM success or live Enter/click; live click-anywhere (except power menu) enters desktop. Preserved: PAM fail-closed, live Enter/click, installed password required, exit codes 0/2, ext-session-lock, US keyboard.
+- **Files:** rust-os/crates/infinity-desktop/src/bin/infinity-lock.rs, WORKING.md
+- **Checked:** cargo check -p infinity-desktop and cargo check --workspace (rust-os/Cargo.toml) pass (pre-existing panel dead-code warning only); rustfmt --check on touched file fails but file was already not rustfmt-clean before this change, left unformatted to avoid churn.
+- **Not checked:** runtime on display/QEMU/hardware (animations, hover, UPower sleep, power actions, PAM login, live gate), visual layout at 720p/1080p.
+- **Next:** parent review/push with Win11 modernization; Baig live-ISO + installed check of login, sleep, restart/shutdown.
+
+### 2026-12-27 — Plymouth-like boot splash
+- **Agent:** OSBuilder via Baig free models only (Gemini 3.5 Flash; NaraRouter draft rejected)
+- **Commit:** `pending`
+- **Changed:** Added POSIX sh ANSI animator (infinity-splash.sh) with blue infinity-loop outline, shining point, fading trail, title, progress bar, hint; Esc toggles splash ↔ boot-log text view; run/stop/enabled subcommands; disabled via cmdline flags; fail-safe exit. Integrated into initramfs (initramfs-init.sh), live ISO (build-live-iso.sh), session (infinity-session.sh), and installer (infinity-install.sh). Added initramfs-tools hooks/scripts for installed systems. Updated limine.conf and GRUB defaults.
+- **Files:** rust-os/boot/infinity-splash.sh, rust-os/boot/initramfs-init.sh, rust-os/boot/limine.conf, rust-os/boot/initramfs-tools/hooks/infinity-splash, rust-os/boot/initramfs-tools/scripts/init-top/infinity-splash, rust-os/boot/initramfs-tools/scripts/init-bottom/infinity-splash, rust-os/desktop/infinity-session.sh, rust-os/desktop/infinity-install.sh, build-live-iso.sh, WORKING.md
+- **Checked:** dash -n/sh -n on all POSIX scripts; bash -n on build-live-iso.sh + infinity-install.sh; pty simulation (80x24, dash): frames render ANSI, Esc toggles views, stop exits cleanly, cursor restored; cmdline matrix (enabled/disabled); installer GRUB/copy block (idempotent, quiet → quiet splash loglevel=4); initramfs-tools prereqs exit 0.
+- **Not checked:** Real ISO/QEMU/hardware boot, busybox ash runtime, Esc on real VT, update-initramfs hook on installed system, GRUB boot, visual on laptop, CI serial log.
+- **Next:** Parent pushes with Win11 modernization; CI QEMU boot must grep session lines on serial; Baig live-ISO check splash + Esc toggle; installed-boot check after installer run.
+
+### 2026-12-27 — Win11 modernization
+- **Agent:** OSBuilder via Baig free models/Freebuff only
+- **Commit:** pending
+- **Changed:** matchOnce shell windowRules fixing taskbar disappearing; desktop label pill removed; smooth secondary taskbar style; Win11 acrylic menus/dialogs with real check/toggle icons replacing dots; full taskbar right-click; globe/WiFi tray icon; blank icon fixes; per-component theme settings for all components; modern login/lock; nmcli password via stdin.
+- **Files:** `WORKING.md`, `rust-os/crates/infinity-control/src/bin/infinity-polkit-agent.rs`, `rust-os/crates/infinity-control/src/lib.rs`, `rust-os/crates/infinity-control/src/settings.rs`, `rust-os/crates/infinity-desktop/src/apps.rs`, `rust-os/crates/infinity-desktop/src/bin/infinity-lock.rs`, `rust-os/crates/infinity-desktop/src/bin/infinity-panel.rs`, `rust-os/crates/infinity-desktop/src/icons.rs`, `rust-os/crates/infinity-desktop/src/main.rs`, `rust-os/crates/infinity-desktop/src/network.rs`, `rust-os/crates/infinity-desktop/src/system.rs`, `rust-os/crates/infinity-desktop/src/terminal.rs`, `rust-os/crates/infinity-desktop/src/theme.rs`, `rust-os/desktop/infinity-session.sh`, `rust-os/desktop/labwc/rc.xml`
+- **Checked:** cargo check workspace pass; rc.xml parse; sh -n
+- **Not checked:** runtime/hardware
+- **Next:** Baig live ISO screenshots
+
 ### 2026-12-26 — CI runs 56-58 root cause: Task Manager OnceLock<Settings> not Sync
 - **Agent:** OSBuilder (CI watch)
 - **Commit:** `pending`

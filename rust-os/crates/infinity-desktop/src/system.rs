@@ -40,11 +40,44 @@ pub struct DesktopPrefs {
     /// Colour mode: "dark" (default) or "light". The taskbar, its popups
     /// and (through Settings) GTK/libadwaita apps follow this.
     pub theme_mode: String,
+    pub taskbar_style: String,
+    pub search_visible: bool,
+    pub theme_desktop: String,
+    pub theme_taskbar: String,
+    pub theme_menus: String,
 }
 
 impl DesktopPrefs {
     pub fn light(&self) -> bool {
         self.theme_mode == "light"
+    }
+
+    pub fn smooth(&self) -> bool {
+        self.taskbar_style == "smooth"
+    }
+
+    pub fn desktop_light(&self) -> bool {
+        match self.theme_desktop.as_str() {
+            "system" => self.light(),
+            "light" => true,
+            _ => false,
+        }
+    }
+
+    pub fn taskbar_light(&self) -> bool {
+        match self.theme_taskbar.as_str() {
+            "system" => self.light(),
+            "light" => true,
+            _ => false,
+        }
+    }
+
+    pub fn menus_light(&self) -> bool {
+        match self.theme_menus.as_str() {
+            "system" => self.light(),
+            "light" => true,
+            _ => false,
+        }
     }
 }
 
@@ -69,6 +102,11 @@ impl Default for DesktopPrefs {
             ui_scale: 100,
             taskbar_align: "center".to_string(),
             theme_mode: "dark".to_string(),
+            taskbar_style: "classic".to_string(),
+            search_visible: true,
+            theme_desktop: "system".to_string(),
+            theme_taskbar: "system".to_string(),
+            theme_menus: "system".to_string(),
         }
     }
 }
@@ -136,6 +174,33 @@ pub fn load_prefs() -> DesktopPrefs {
         .get("accent")
         .cloned()
         .unwrap_or_else(|| "cyan".to_string());
+    let taskbar_style = map
+        .get("taskbar_style")
+        .cloned()
+        .filter(|v| v == "classic" || v == "smooth")
+        .unwrap_or_else(|| "classic".to_string());
+    let search_visible = map
+        .get("search_visible")
+        .map(|v| {
+            let s = v.to_lowercase();
+            !(s == "false" || s == "0" || s == "no")
+        })
+        .unwrap_or(true);
+    let theme_desktop = map
+        .get("theme_desktop")
+        .cloned()
+        .filter(|v| v == "system" || v == "dark" || v == "light")
+        .unwrap_or_else(|| "system".to_string());
+    let theme_taskbar = map
+        .get("theme_taskbar")
+        .cloned()
+        .filter(|v| v == "system" || v == "dark" || v == "light")
+        .unwrap_or_else(|| "system".to_string());
+    let theme_menus = map
+        .get("theme_menus")
+        .cloned()
+        .filter(|v| v == "system" || v == "dark" || v == "light")
+        .unwrap_or_else(|| "system".to_string());
     DesktopPrefs {
         wallpaper: map
             .get("wallpaper")
@@ -158,6 +223,11 @@ pub fn load_prefs() -> DesktopPrefs {
         } else {
             "dark".to_string()
         },
+        taskbar_style,
+        search_visible,
+        theme_desktop,
+        theme_taskbar,
+        theme_menus,
     }
 }
 

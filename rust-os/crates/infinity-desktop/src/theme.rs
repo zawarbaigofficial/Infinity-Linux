@@ -7,7 +7,7 @@
 //! strokes, so the Pixman software renderer stays fast on real laptops.
 
 use eframe::egui::{
-    self, Color32, FontFamily, FontId, Margin, Rounding, Shadow, Stroke, TextStyle, Vec2,
+    self, Color32, FontFamily, FontId, Margin, Pos2, Rect, Rounding, Shadow, Stroke, TextStyle, Vec2,
 };
 
 pub const CANVAS: Color32 = Color32::from_rgb(0x0F, 0x11, 0x17);
@@ -55,6 +55,10 @@ pub struct Palette {
     pub text_dim: Color32,
     pub border: Color32,
     pub border_strong: Color32,
+    pub acrylic: Color32,
+    pub panel_acrylic: Color32,
+    pub menu_hover: Color32,
+    pub separator: Color32,
 }
 
 pub fn palette(light: bool) -> Palette {
@@ -70,6 +74,10 @@ pub fn palette(light: bool) -> Palette {
             text_dim: Color32::from_rgb(0x5A, 0x65, 0x78),
             border: Color32::from_rgba_premultiplied(24, 28, 40, 24),
             border_strong: Color32::from_rgba_premultiplied(40, 48, 68, 40),
+            acrylic: Color32::from_rgba_unmultiplied(0xF3, 0xF5, 0xFA, 235),
+            panel_acrylic: Color32::from_rgba_unmultiplied(0xFA, 0xFB, 0xFE, 238),
+            menu_hover: Color32::from_rgba_unmultiplied(0xD5, 0xDE, 0xEE, 200),
+            separator: Color32::from_rgba_premultiplied(200, 200, 200, 100),
         }
     } else {
         Palette {
@@ -83,6 +91,10 @@ pub fn palette(light: bool) -> Palette {
             text_dim: TEXT_DIM,
             border: BORDER,
             border_strong: BORDER_STRONG,
+            acrylic: Color32::from_rgba_unmultiplied(0x0F, 0x11, 0x17, 232),
+            panel_acrylic: Color32::from_rgba_unmultiplied(0x18, 0x1B, 0x24, 238),
+            menu_hover: Color32::from_rgba_unmultiplied(0x2A, 0x30, 0x44, 200),
+            separator: Color32::from_rgba_premultiplied(100, 100, 100, 100),
         }
     }
 }
@@ -108,7 +120,7 @@ pub fn apply_mode(ctx: &egui::Context, light: bool) {
     style.spacing.item_spacing = Vec2::new(10.0, 8.0);
     style.spacing.button_padding = Vec2::new(12.0, 7.0);
     style.spacing.window_margin = Margin::same(14.0);
-    style.spacing.menu_margin = Margin::same(10.0);
+    style.spacing.menu_margin = Margin::same(8.0);
     style.spacing.menu_spacing = 4.0;
     style.spacing.interact_size = Vec2::new(38.0, 28.0);
     style.spacing.text_edit_width = 260.0;
@@ -120,9 +132,9 @@ pub fn apply_mode(ctx: &egui::Context, light: bool) {
     visuals.panel_fill = pal.panel;
     visuals.window_fill = pal.popup;
     visuals.window_stroke = Stroke::new(1.0, pal.border);
-    visuals.window_rounding = Rounding::same(10.0);
+    visuals.window_rounding = Rounding::same(12.0);
     visuals.window_shadow = window_shadow();
-    visuals.menu_rounding = Rounding::same(10.0);
+    visuals.menu_rounding = Rounding::same(12.0);
     visuals.popup_shadow = popup_shadow();
     visuals.extreme_bg_color = if light { Color32::from_rgb(0xFF,0xFF,0xFF) } else { Color32::from_rgb(0x0C, 0x0E, 0x14) };
     visuals.faint_bg_color = pal.surface;
@@ -137,7 +149,7 @@ pub fn apply_mode(ctx: &egui::Context, light: bool) {
         bg_fill: pal.surface,
         weak_bg_fill: pal.surface,
         bg_stroke: Stroke::new(1.0, pal.border),
-        rounding: Rounding::same(6.0),
+        rounding: Rounding::same(8.0),
         fg_stroke: Stroke::new(1.0, pal.text),
         expansion: 0.0,
     };
@@ -145,7 +157,7 @@ pub fn apply_mode(ctx: &egui::Context, light: bool) {
         bg_fill: pal.elevated,
         weak_bg_fill: pal.elevated,
         bg_stroke: Stroke::new(1.0, pal.border),
-        rounding: Rounding::same(6.0),
+        rounding: Rounding::same(8.0),
         fg_stroke: Stroke::new(1.0, pal.text),
         expansion: 0.0,
     };
@@ -153,7 +165,7 @@ pub fn apply_mode(ctx: &egui::Context, light: bool) {
         bg_fill: pal.hover,
         weak_bg_fill: pal.hover,
         bg_stroke: Stroke::new(1.0, pal.border_strong),
-        rounding: Rounding::same(6.0),
+        rounding: Rounding::same(8.0),
         fg_stroke: Stroke::new(1.0, pal.text),
         expansion: 0.0,
     };
@@ -161,7 +173,7 @@ pub fn apply_mode(ctx: &egui::Context, light: bool) {
         bg_fill: if light { pal.hover } else { ACTIVE },
         weak_bg_fill: if light { pal.hover } else { ACTIVE },
         bg_stroke: Stroke::new(1.0, pal.border_strong),
-        rounding: Rounding::same(6.0),
+        rounding: Rounding::same(8.0),
         fg_stroke: Stroke::new(1.0, pal.text),
         expansion: 0.0,
     };
@@ -173,4 +185,130 @@ pub fn apply_mode(ctx: &egui::Context, light: bool) {
 
     style.visuals = visuals;
     ctx.set_style(style);
+}
+
+pub fn menu_frame(pal: &Palette) -> egui::Frame {
+    egui::Frame {
+        fill: pal.acrylic,
+        rounding: Rounding::same(12.0),
+        stroke: Stroke::new(1.0, pal.border_strong),
+        inner_margin: Margin::symmetric(6.0, 8.0),
+        shadow: popup_shadow(),
+        ..Default::default()
+    }
+}
+
+pub fn draw_check(painter: &egui::Painter, pos: Pos2, color: Color32) {
+    let stroke = Stroke::new(1.8, color);
+    let pts = vec![
+        pos + Vec2::new(-4.0, 0.0),
+        pos + Vec2::new(-1.0, 3.0),
+        pos + Vec2::new(4.0, -3.0),
+    ];
+    painter.add(egui::Shape::line(pts, stroke));
+}
+
+pub fn draw_toggle(painter: &egui::Painter, rect: Rect, on: bool, color: Color32, pal: &Palette) {
+    let bg_color = if on { color } else { pal.surface };
+    painter.rect_filled(rect, Rounding::same(rect.height() * 0.5), bg_color);
+    painter.rect_stroke(rect, Rounding::same(rect.height() * 0.5), Stroke::new(1.0, pal.border_strong));
+
+    let knob_radius = (rect.height() * 0.5) - 3.0;
+    let knob_center = if on {
+        Pos2::new(rect.right() - knob_radius - 4.0, rect.center().y)
+    } else {
+        Pos2::new(rect.left() + knob_radius + 4.0, rect.center().y)
+    };
+    let knob_color = if on { Color32::WHITE } else { pal.text };
+    painter.circle_filled(knob_center, knob_radius, knob_color);
+}
+
+pub fn draw_globe(painter: &egui::Painter, center: Pos2, radius: f32, color: Color32) {
+    let stroke = Stroke::new(1.0, color);
+    painter.circle_stroke(center, radius, stroke);
+
+    // Vertical meridian ellipse (sampled points, x scaled 0.45)
+    let mut meridian_pts = Vec::new();
+    for i in 0..=16 {
+        let t = (i as f32 / 16.0) * std::f32::consts::TAU;
+        meridian_pts.push(center + Vec2::new(radius * 0.45 * t.cos(), radius * t.sin()));
+    }
+    painter.add(egui::Shape::line(meridian_pts, stroke));
+
+    // Horizontal equator line
+    painter.line_segment([center + Vec2::new(-radius, 0.0), center + Vec2::new(radius, 0.0)], stroke);
+
+    // Two latitude arcs/lines clipped by chord width
+    let lat_offset = radius * 0.5;
+    let chord_width_top = (radius.powi(2) - lat_offset.powi(2)).sqrt();
+    painter.line_segment(
+        [center + Vec2::new(-chord_width_top, -lat_offset), center + Vec2::new(chord_width_top, -lat_offset)],
+        stroke,
+    );
+    painter.line_segment(
+        [center + Vec2::new(-chord_width_top, lat_offset), center + Vec2::new(chord_width_top, lat_offset)],
+        stroke,
+    );
+}
+
+pub fn draw_lock(painter: &egui::Painter, center: Pos2, color: Color32) {
+    let stroke = Stroke::new(1.2, color);
+    let body_rect = Rect::from_center_size(center + Vec2::new(0.0, 3.0), Vec2::new(12.0, 10.0));
+    painter.rect_stroke(body_rect, Rounding::same(2.0), stroke);
+    painter.rect_filled(body_rect, Rounding::same(2.0), color.linear_multiply(0.2));
+
+    // Shackle arc (sampled semicircle) above
+    let mut shackle_pts = Vec::new();
+    for i in 0..=12 {
+        let t = (i as f32 / 12.0) * std::f32::consts::PI;
+        shackle_pts.push(center + Vec2::new(-4.0 + 8.0 * t.cos(), -2.0 - 5.0 * t.sin()));
+    }
+    painter.add(egui::Shape::line(shackle_pts, stroke));
+}
+
+pub fn draw_power(painter: &egui::Painter, center: Pos2, color: Color32) {
+    let stroke = Stroke::new(1.3, color);
+    // Vertical stem line
+    painter.line_segment([center + Vec2::new(0.0, -7.0), center + Vec2::new(0.0, 0.0)], stroke);
+
+    // Arc with gap at top (sampled)
+    let mut arc_pts = Vec::new();
+    for i in 3..=21 {
+        let t = (i as f32 / 24.0) * std::f32::consts::TAU;
+        arc_pts.push(center + Vec2::new(6.0 * t.cos(), 6.0 * t.sin() + 1.0));
+    }
+    painter.add(egui::Shape::line(arc_pts, stroke));
+}
+
+pub fn draw_restart(painter: &egui::Painter, center: Pos2, color: Color32) {
+    let stroke = Stroke::new(1.3, color);
+    // ~300 degree arc
+    let mut arc_pts = Vec::new();
+    for i in 0..=20 {
+        let t = (i as f32 / 24.0) * std::f32::consts::TAU * 0.83;
+        arc_pts.push(center + Vec2::new(6.0 * t.cos(), 6.0 * t.sin()));
+    }
+    painter.add(egui::Shape::line(arc_pts, stroke));
+
+    // Arrowhead two segments
+    let arrow_tip = center + Vec2::new(6.0, 2.0);
+    painter.line_segment([arrow_tip, arrow_tip + Vec2::new(-4.0, -3.0)], stroke);
+    painter.line_segment([arrow_tip, arrow_tip + Vec2::new(0.0, -4.0)], stroke);
+}
+
+pub fn draw_close_x(painter: &egui::Painter, center: Pos2, color: Color32) {
+    let stroke = Stroke::new(1.5, color);
+    let r = 4.5;
+    painter.line_segment([center + Vec2::new(-r, -r), center + Vec2::new(r, r)], stroke);
+    painter.line_segment([center + Vec2::new(-r, r), center + Vec2::new(r, -r)], stroke);
+}
+
+pub fn menu_separator(ui: &mut egui::Ui, pal: &Palette) {
+    let stroke = Stroke::new(1.0, pal.separator);
+    let (_, rect) = ui.allocate_space(Vec2::new(ui.available_width(), 9.0));
+    let y = rect.center().y;
+    ui.painter().line_segment(
+        [Pos2::new(rect.left() + 8.0, y), Pos2::new(rect.right() - 8.0, y)],
+        stroke,
+    );
 }

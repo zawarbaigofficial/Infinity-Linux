@@ -540,6 +540,43 @@ log "user $USER_VAL (uid $USER_UID) configured"
 
 whiptail --title "Infinity OS Installer" --infobox "Creating the initramfs and installing GRUB ..." 8 76
 
+# Plymouth-like splash on installed boot, Esc toggles boot text, infinity.splash=0 disables.
+# grub-mkconfig later picks this up.
+for rel in hooks/infinity-splash scripts/init-top/infinity-splash scripts/init-bottom/infinity-splash; do
+  src="$TARGET/usr/share/infinity/initramfs-tools/$rel"
+  dst="$TARGET/etc/initramfs-tools/$rel"
+  if [ -f "$src" ]; then
+    mkdir -p "$TARGET/etc/initramfs-tools/${rel%/*}" 2>/dev/null || true
+    cp "$src" "$dst" 2>/dev/null || true
+    chmod 0755 "$dst" 2>/dev/null || true
+  else
+    log "warning: splash initramfs-tools file missing: $src (continuing without boot splash)"
+  fi
+done
+
+grub_file="$TARGET/etc/default/grub"
+if [ -f "$grub_file" ] && grep -q '^GRUB_CMDLINE_LINUX_DEFAULT=' "$grub_file" 2>/dev/null; then
+  raw_val=$(sed -n 's/^GRUB_CMDLINE_LINUX_DEFAULT=//p' "$grub_file" | head -n1)
+  val=$(echo "$raw_val" | sed -e 's/^"//' -e 's/"$//' -e "s/^'//" -e "s/'$//")
+  case "$val" in
+    *[!A-Za-z0-9\ =._:/-]*)
+      log "warning: unsafe characters in GRUB_CMDLINE_LINUX_DEFAULT; skipping cmdline update"
+      ;;
+    *)
+      case " $val " in *" quiet "*) ;; *) val="${val:+$val }quiet" ;; esac
+      case " $val " in *" splash "*) ;; *) val="${val:+$val }splash" ;; esac
+      case " $val " in *" loglevel=4 "*) ;; *) val="${val:+$val }loglevel=4" ;; esac
+      val=$(echo "$val" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+      sed -i "s|^GRUB_CMDLINE_LINUX_DEFAULT=.*|GRUB_CMDLINE_LINUX_DEFAULT=\"$val\"|" "$grub_file" 2>/dev/null || true
+      ;;
+  esac
+elif [ -f "$grub_file" ]; then
+  echo 'GRUB_CMDLINE_LINUX_DEFAULT="quiet splash loglevel=4"' >> "$grub_file" 2>/dev/null || true
+else
+  mkdir -p "$TARGET/etc/default" 2>/dev/null || true
+  echo 'GRUB_CMDLINE_LINUX_DEFAULT="quiet splash loglevel=4"' > "$grub_file" 2>/dev/null || true
+fi
+
 if ! chroot "$TARGET" sh -c 'command -v update-initramfs >/dev/null 2>&1'; then
   die "initramfs-tools is missing from the image; cannot create the boot initramfs."
 fi

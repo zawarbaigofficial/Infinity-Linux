@@ -915,79 +915,169 @@ pub fn paint_icon(ui: &Ui, rect: Rect, tex: Option<&TextureHandle>, kind: IconKi
         );
         return;
     }
-    // Installer icon: green download arrow into a disk tray (drawn, no PNG).
-    if let IconKind::Installer = kind {
-        let p = ui.painter().clone();
-        let green = Color32::from_rgb(0x4D, 0xFF, 0x7C);
-        p.rect_filled(
-            rect,
-            Rounding::same(rect.width() * 0.22),
-            Color32::from_rgb(0x08, 0x33, 0x1B),
-        );
-        p.rect_stroke(
-            rect,
-            Rounding::same(rect.width() * 0.22),
-            Stroke::new(1.5, green),
-        );
-        let c = rect.center();
-        let s = rect.width() / 48.0;
-        p.line_segment(
-            [c + Vec2::new(0.0, -15.0 * s), c + Vec2::new(0.0, 4.0 * s)],
-            Stroke::new(3.0 * s, green),
-        );
-        for (x, y) in [(-7.0, -2.0), (7.0, -2.0)] {
-            p.line_segment(
-                [c + Vec2::new(x * s, y * s), c + Vec2::new(0.0, 5.0 * s)],
-                Stroke::new(3.0 * s, green),
-            );
-        }
-        for seg in [
-            [Vec2::new(-12.0, 10.0), Vec2::new(12.0, 10.0)],
-            [Vec2::new(-12.0, 10.0), Vec2::new(-12.0, 14.0)],
-            [Vec2::new(12.0, 10.0), Vec2::new(12.0, 14.0)],
-            [Vec2::new(-12.0, 14.0), Vec2::new(12.0, 14.0)],
-        ] {
-            p.line_segment(
-                [
-                    c + Vec2::new(seg[0].x * s, seg[0].y * s),
-                    c + Vec2::new(seg[1].x * s, seg[1].y * s),
-                ],
-                Stroke::new(3.0 * s, green),
-            );
-        }
-        return;
-    }
-    // Generic application window glyph for apps without a resolvable icon.
     let p = ui.painter().clone();
     let radius = rect.width() * 0.22;
-    p.rect_filled(rect, Rounding::same(radius), theme::ELEVATED);
-    p.rect_stroke(
-        rect,
-        Rounding::same(radius),
-        Stroke::new(1.0, theme::BORDER_STRONG),
-    );
-    let win = Rect::from_center_size(
-        rect.center(),
-        Vec2::new(rect.width() * 0.52, rect.height() * 0.42),
-    );
-    p.rect_stroke(
-        win,
-        Rounding::same(rect.width() * 0.06),
-        Stroke::new(1.4, theme::TEXT),
-    );
-    p.hline(
-        win.x_range(),
-        win.top() + win.height() * 0.32,
-        Stroke::new(1.2, theme::TEXT),
-    );
-    p.circle_filled(
-        Pos2::new(
-            win.left() + win.height() * 0.16,
-            win.top() + win.height() * 0.16,
-        ),
-        rect.width() * 0.028,
-        theme::ACCENT_CYAN,
-    );
+    let s = rect.width() / 48.0;
+    let c = rect.center();
+
+    match kind {
+        IconKind::Screenshot => {
+            p.rect_filled(rect, Rounding::same(radius), Color32::from_rgb(0x1F, 0x24, 0x30));
+            p.rect_stroke(rect, Rounding::same(radius), Stroke::new(1.2, Color32::from_rgb(0x3E, 0x48, 0x5D)));
+            let body = Rect::from_center_size(c, Vec2::new(rect.width() * 0.58, rect.height() * 0.42));
+            p.rect_filled(body, Rounding::same(rect.width() * 0.08), Color32::from_rgb(0x3A, 0x44, 0x58));
+            p.circle_filled(body.center(), rect.width() * 0.12, Color32::from_rgb(0x15, 0x19, 0x22));
+            p.circle_stroke(body.center(), rect.width() * 0.12, Stroke::new(1.5, theme::ACCENT_CYAN));
+            let bump = Rect::from_center_size(
+                Pos2::new(body.center().x - body.width() * 0.25, body.top()),
+                Vec2::new(body.width() * 0.25, rect.height() * 0.08),
+            );
+            p.rect_filled(bump, Rounding::same(2.0), Color32::from_rgb(0x3A, 0x44, 0x58));
+        }
+        IconKind::Trash => {
+            p.rect_filled(rect, Rounding::same(radius), Color32::from_rgb(0x24, 0x22, 0x2D));
+            p.rect_stroke(rect, Rounding::same(radius), Stroke::new(1.2, Color32::from_rgb(0x4A, 0x44, 0x5E)));
+            let lid = Rect::from_center_size(
+                Pos2::new(c.x, c.y - rect.height() * 0.22),
+                Vec2::new(rect.width() * 0.54, rect.height() * 0.07),
+            );
+            p.rect_filled(lid, Rounding::same(2.0), Color32::from_rgb(0x7A, 0x72, 0x8E));
+            let bin = Rect::from_center_size(
+                Pos2::new(c.x, c.y + rect.height() * 0.06),
+                Vec2::new(rect.width() * 0.46, rect.height() * 0.48),
+            );
+            p.rect_stroke(bin, Rounding::same(4.0), Stroke::new(2.0, Color32::from_rgb(0x7A, 0x72, 0x8E)));
+            for dx in [-0.1, 0.0, 0.1] {
+                p.line_segment(
+                    [
+                        Pos2::new(c.x + dx * rect.width(), bin.top() + 4.0 * s),
+                        Pos2::new(c.x + dx * rect.width(), bin.bottom() - 4.0 * s),
+                    ],
+                    Stroke::new(1.5, Color32::from_rgb(0x7A, 0x72, 0x8E)),
+                );
+            }
+        }
+        IconKind::Terminal => {
+            p.rect_filled(rect, Rounding::same(radius), Color32::from_rgb(0x12, 0x15, 0x1A));
+            p.rect_stroke(rect, Rounding::same(radius), Stroke::new(1.2, Color32::from_rgb(0x33, 0x41, 0x55)));
+            let tc = c + Vec2::new(0.0, 2.0 * s);
+            p.line_segment(
+                [tc + Vec2::new(-10.0 * s, -6.0 * s), tc + Vec2::new(-4.0 * s, -2.0 * s)],
+                Stroke::new(2.5, Color32::from_rgb(0x34, 0xD3, 0x99)),
+            );
+            p.line_segment(
+                [tc + Vec2::new(-4.0 * s, -2.0 * s), tc + Vec2::new(-10.0 * s, 2.0 * s)],
+                Stroke::new(2.5, Color32::from_rgb(0x34, 0xD3, 0x99)),
+            );
+            p.line_segment(
+                [tc + Vec2::new(-2.0 * s, 3.0 * s), tc + Vec2::new(8.0 * s, 3.0 * s)],
+                Stroke::new(2.5, Color32::from_rgb(0x22, 0xD3, 0xEE)),
+            );
+        }
+        IconKind::Network => {
+            p.rect_filled(rect, Rounding::same(radius), Color32::from_rgb(0x0C, 0x22, 0x33));
+            p.rect_stroke(rect, Rounding::same(radius), Stroke::new(1.2, Color32::from_rgb(0x1D, 0x4E, 0x75)));
+            crate::theme::draw_globe(&p, c, rect.width() * 0.24, theme::ACCENT_CYAN);
+        }
+        IconKind::Settings => {
+            p.rect_filled(rect, Rounding::same(radius), Color32::from_rgb(0x25, 0x28, 0x30));
+            p.rect_stroke(rect, Rounding::same(radius), Stroke::new(1.2, Color32::from_rgb(0x4A, 0x52, 0x64)));
+            p.circle_stroke(c, rect.width() * 0.14, Stroke::new(4.0 * s, Color32::from_rgb(0x94, 0xA3, 0xB8)));
+            p.circle_filled(c, rect.width() * 0.05, Color32::from_rgb(0x25, 0x28, 0x30));
+            for i in 0..6 {
+                let angle = (i as f32 * 60.0).to_radians();
+                let p1 = Pos2::new(c.x + rect.width() * 0.16 * angle.cos(), c.y + rect.width() * 0.16 * angle.sin());
+                let p2 = Pos2::new(c.x + rect.width() * 0.24 * angle.cos(), c.y + rect.width() * 0.24 * angle.sin());
+                p.line_segment([p1, p2], Stroke::new(3.0 * s, Color32::from_rgb(0x94, 0xA3, 0xB8)));
+            }
+        }
+        IconKind::Monitor => {
+            p.rect_filled(rect, Rounding::same(radius), Color32::from_rgb(0x1E, 0x1B, 0x2E));
+            p.rect_stroke(rect, Rounding::same(radius), Stroke::new(1.2, Color32::from_rgb(0x44, 0x3C, 0x68)));
+            let screen = Rect::from_center_size(
+                Pos2::new(c.x, c.y - 2.0 * s),
+                Vec2::new(rect.width() * 0.6, rect.height() * 0.42),
+            );
+            p.rect_filled(screen, Rounding::same(2.0), Color32::from_rgb(0x13, 0x11, 0x1E));
+            p.rect_stroke(screen, Rounding::same(2.0), Stroke::new(1.2, Color32::from_rgb(0x8B, 0x5C, 0xF6)));
+            let pts = [
+                Pos2::new(screen.left() + 4.0 * s, screen.center().y + 4.0 * s),
+                Pos2::new(screen.left() + screen.width() * 0.35, screen.center().y - 6.0 * s),
+                Pos2::new(screen.left() + screen.width() * 0.65, screen.center().y + 2.0 * s),
+                Pos2::new(screen.right() - 4.0 * s, screen.center().y - 8.0 * s),
+            ];
+            for w_idx in 0..pts.len() - 1 {
+                p.line_segment([pts[w_idx], pts[w_idx + 1]], Stroke::new(1.5, Color32::from_rgb(0xF4, 0x72, 0xB6)));
+            }
+        }
+        IconKind::Installer => {
+            let green = Color32::from_rgb(0x4D, 0xFF, 0x7C);
+            p.rect_filled(
+                rect,
+                Rounding::same(rect.width() * 0.22),
+                Color32::from_rgb(0x08, 0x33, 0x1B),
+            );
+            p.rect_stroke(
+                rect,
+                Rounding::same(rect.width() * 0.22),
+                Stroke::new(1.5, green),
+            );
+            p.line_segment(
+                [c + Vec2::new(0.0, -15.0 * s), c + Vec2::new(0.0, 4.0 * s)],
+                Stroke::new(3.0 * s, green),
+            );
+            for (x, y) in [(-7.0, -2.0), (7.0, -2.0)] {
+                p.line_segment(
+                    [c + Vec2::new(x * s, y * s), c + Vec2::new(0.0, 5.0 * s)],
+                    Stroke::new(3.0 * s, green),
+                );
+            }
+            for seg in [
+                [Vec2::new(-12.0, 10.0), Vec2::new(12.0, 10.0)],
+                [Vec2::new(-12.0, 10.0), Vec2::new(-12.0, 14.0)],
+                [Vec2::new(12.0, 10.0), Vec2::new(12.0, 14.0)],
+                [Vec2::new(-12.0, 14.0), Vec2::new(12.0, 14.0)],
+            ] {
+                p.line_segment(
+                    [
+                        c + Vec2::new(seg[0].x * s, seg[0].y * s),
+                        c + Vec2::new(seg[1].x * s, seg[1].y * s),
+                    ],
+                    Stroke::new(3.0 * s, green),
+                );
+            }
+        }
+        _ => {
+            p.rect_filled(rect, Rounding::same(radius), theme::ELEVATED);
+            p.rect_stroke(
+                rect,
+                Rounding::same(radius),
+                Stroke::new(1.0, theme::BORDER_STRONG),
+            );
+            let win = Rect::from_center_size(
+                c,
+                Vec2::new(rect.width() * 0.52, rect.height() * 0.42),
+            );
+            p.rect_stroke(
+                win,
+                Rounding::same(rect.width() * 0.06),
+                Stroke::new(1.4, theme::TEXT),
+            );
+            p.hline(
+                win.x_range(),
+                win.top() + win.height() * 0.32,
+                Stroke::new(1.2, theme::TEXT),
+            );
+            p.circle_filled(
+                Pos2::new(
+                    win.left() + win.height() * 0.16,
+                    win.top() + win.height() * 0.16,
+                ),
+                rect.width() * 0.028,
+                theme::ACCENT_CYAN,
+            );
+        }
+    }
 }
 
 pub fn draw_wifi_glyph(p: &Painter, base: Pos2, color: Color32) {
@@ -1020,4 +1110,55 @@ pub fn draw_wifi_bars(p: &Painter, base: Pos2, signal: u8, accent: Color32) {
         };
         p.rect_filled(bar, Rounding::same(1.0), color);
     }
+}
+
+pub fn bluetooth_enabled() -> Option<bool> {
+    let output = Command::new("timeout")
+        .args(["3", "bluetoothctl", "show"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(val) = line.strip_prefix("Powered:") {
+            let val = val.trim();
+            if val.eq_ignore_ascii_case("yes") {
+                return Some(true);
+            } else if val.eq_ignore_ascii_case("no") {
+                return Some(false);
+            }
+        }
+    }
+    None
+}
+
+pub fn set_bluetooth(on: bool) -> bool {
+    let arg = if on { "on" } else { "off" };
+    let status = Command::new("timeout")
+        .args(["3", "bluetoothctl", "power", arg])
+        .status();
+    status.map(|s| s.success()).unwrap_or(false)
+}
+
+pub fn volume_muted() -> Option<bool> {
+    let output = Command::new("timeout")
+        .args(["3", "wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    Some(text.contains("[MUTED]"))
+}
+
+pub fn set_volume_muted(muted: bool) -> bool {
+    let arg = if muted { "1" } else { "0" };
+    let status = Command::new("timeout")
+        .args(["3", "wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", arg])
+        .status();
+    status.map(|s| s.success()).unwrap_or(false)
 }

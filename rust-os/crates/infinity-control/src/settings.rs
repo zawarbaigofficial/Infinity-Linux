@@ -212,6 +212,84 @@ const CURSOR_COLORS: &[(&str, &str, Color32)] = &[
 
 const TASKBAR_LAYOUTS: &[(&str, &str)] = &[("center", "Centered (Windows 11)"), ("left", "Left aligned")];
 
+const COMPONENT_THEMES: &[(&str, &str, &str)] = &[
+    ("theme_desktop", "Desktop", "Wallpaper area and desktop icons"),
+    ("theme_taskbar", "Taskbar", "Taskbar strip and tray"),
+    ("theme_menus", "Menus & popups", "Start menu, quick settings and context menus"),
+    ("theme_filemanager", "File Manager", "Infinity File Manager window"),
+    ("theme_taskmanager", "Task Manager", "Infinity Task Manager window"),
+    ("theme_notepad", "Notepad", "Infinity Notepad window"),
+    ("theme_terminal", "Terminal", "Infinity Terminal window"),
+    ("theme_settings", "Settings", "This Settings app"),
+    ("theme_login", "Login & lock screen", "Sign-in and lock screen"),
+];
+
+fn valid_component_theme(v: &str) -> String {
+    match v {
+        "dark" | "light" => v.to_string(),
+        _ => "system".to_string(),
+    }
+}
+
+pub fn segmented_theme(ui: &mut egui::Ui, value: &mut String) -> bool {
+    segmented_choice(
+        ui,
+        value,
+        &[("system", "System"), ("dark", "Dark"), ("light", "Light")],
+    )
+}
+
+pub fn segmented_choice(
+    ui: &mut egui::Ui,
+    value: &mut String,
+    options: &[(&str, &str)],
+) -> bool {
+    let pal = palette();
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        for (id, label) in options {
+            let selected = value.as_str() == *id;
+            let (rect, resp) = ui.allocate_exact_size(egui::vec2(92.0, 30.0), egui::Sense::click());
+            let p = ui.painter();
+            let fill = if selected {
+                ACCENT_BLUE
+            } else if resp.hovered() {
+                pal.hover
+            } else {
+                pal.elevated
+            };
+            p.rect_filled(rect, Rounding::same(7.0), fill);
+            if selected {
+                let center = egui::pos2(rect.left() + 14.0, rect.center().y);
+                p.add(egui::Shape::line(
+                    vec![
+                        center + egui::Vec2::new(-4.0, 0.0),
+                        center + egui::Vec2::new(-1.0, 3.0),
+                        center + egui::Vec2::new(4.0, -3.0),
+                    ],
+                    Stroke::new(1.8, Color32::WHITE),
+                ));
+            }
+            p.text(
+                egui::pos2(
+                    rect.center().x + if selected { 7.0 } else { 0.0 },
+                    rect.center().y,
+                ),
+                egui::Align2::CENTER_CENTER,
+                *label,
+                egui::FontId::proportional(12.5),
+                if selected { Color32::WHITE } else { pal.text },
+            );
+            if resp.clicked() && !selected {
+                *value = (*id).to_string();
+                changed = true;
+            }
+        }
+    });
+    changed
+}
+
 fn accent_hex(id: &str) -> &'static str {
     match id {
         "blue" => "#3B82F6",
@@ -305,6 +383,9 @@ struct SettingsApp {
     job_rx: Option<Receiver<String>>,
     busy: bool,
     status: String,
+    component_themes: BTreeMap<String, String>,
+    taskbar_style: String,
+    search_visible: bool,
 }
 
 impl SettingsApp {
@@ -318,6 +399,19 @@ impl SettingsApp {
             .unwrap_or("")
             .to_string();
         let hostname = read_trim("/etc/hostname");
+        let mut component_themes = BTreeMap::new();
+        for (key, _, _) in COMPONENT_THEMES {
+            component_themes.insert(
+                key.to_string(),
+                valid_component_theme(&config_value(&config, key, "system")),
+            );
+        }
+        let taskbar_style = if config_value(&config, "taskbar_style", "classic") == "smooth" {
+            "smooth".to_string()
+        } else {
+            "classic".to_string()
+        };
+        let search_visible = config_value(&config, "search_visible", "true") != "false";
         let mut app = Self {
             section,
             accent: config_value(&config, "accent", "cyan"),
@@ -389,6 +483,9 @@ impl SettingsApp {
             status: String::new(),
             wallpaper,
             config,
+            component_themes,
+            taskbar_style,
+            search_visible,
         };
         app.refresh_network();
         app.refresh_devices();
@@ -421,6 +518,11 @@ impl SettingsApp {
         cfg.insert("camera".into(), self.camera.to_string());
         cfg.insert("microphone".into(), self.microphone.to_string());
         cfg.insert("location".into(), self.location.to_string());
+        for (key, _, _) in COMPONENT_THEMES {
+            cfg.insert(key.to_string(), valid_component_theme(self.component_themes.get(*key).map(|s| s.as_str()).unwrap_or("system")));
+        }
+        cfg.insert("taskbar_style".into(), if self.taskbar_style == "smooth" { "smooth" } else { "classic" }.to_string());
+        cfg.insert("search_visible".into(), self.search_visible.to_string());
         match write_config(&cfg) {
             Ok(_) => {
                 self.config = cfg;
@@ -879,18 +981,17 @@ impl SettingsApp {
                 ui.allocate_exact_size(egui::vec2(28.0, 28.0), egui::Sense::hover());
             paint_badge(ui.painter(), logo_rect, BadgeIcon::System);
             if !compact {
-                ui.label(RichText::new("Settings").size(20.0).strong());
+                ui.label(RichText::new("Settings").size(20.0).strong().color(palette().text));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let (btn, resp) =
                     ui.allocate_exact_size(egui::vec2(30.0, 30.0), egui::Sense::click());
                 let p = ui.painter();
                 if resp.hovered() {
-                    p.rect_filled(btn, Rounding::same(6.0), HOVER);
+                    p.rect_filled(btn, Rounding::same(6.0), palette().hover);
                 }
                 let c = btn.center();
-                let color = if resp.hovered() { Color32::WHITE } else { TEXT };
-                // Vector chevron: no font glyph needed.
+                let color = if resp.hovered() { palette().text } else { palette().text_dim };
                 let dir = if compact { 1.0 } else { -1.0 };
                 let st = Stroke::new(1.6, color);
                 p.line_segment(
@@ -929,48 +1030,64 @@ impl SettingsApp {
             .auto_shrink([false, false])
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
             .show(ui, |ui| {
-        for section in Section::ALL {
-            let selected = self.section == *section;
-            let width = ui.available_width();
-            let (rect, resp) =
-                ui.allocate_exact_size(egui::vec2(width, 40.0), egui::Sense::click());
-            let p = ui.painter();
-            if selected {
-                p.rect_filled(rect, Rounding::same(8.0), Color32::from_rgb(0x2A, 0x36, 0x52));
-                p.rect_filled(
-                    egui::Rect::from_min_size(
-                        egui::pos2(rect.left(), rect.top() + 8.0),
-                        egui::vec2(3.0, rect.height() - 16.0),
-                    ),
-                    Rounding::same(1.5),
-                    ACCENT,
-                );
-            } else if resp.hovered() {
-                p.rect_filled(rect, Rounding::same(8.0), Color32::from_white_alpha(10));
-            }
-            let badge_rect = if compact {
-                egui::Rect::from_center_size(rect.center(), egui::vec2(26.0, 26.0))
-            } else {
-                egui::Rect::from_center_size(
-                    egui::pos2(rect.left() + 25.0, rect.center().y),
-                    egui::vec2(26.0, 26.0),
-                )
-            };
-            paint_badge(p, badge_rect, section.badge());
-            if !compact {
-                p.text(
-                    egui::pos2(rect.left() + 46.0, rect.center().y),
-                    egui::Align2::LEFT_CENTER,
-                    section.label(),
-                    egui::FontId::proportional(13.5),
-                    if selected { Color32::WHITE } else { TEXT },
-                );
-            }
-            if resp.on_hover_text(section.label()).clicked() {
-                self.section = *section;
-                self.status.clear();
-            }
-        }
+                for section in Section::ALL {
+                    let selected = self.section == *section;
+                    let width = ui.available_width();
+                    let (rect, resp) =
+                        ui.allocate_exact_size(egui::vec2(width, 40.0), egui::Sense::click());
+                    let p = ui.painter();
+                    if selected {
+                        p.rect_filled(
+                            rect,
+                            Rounding::same(8.0),
+                            if palette().light {
+                                Color32::from_rgb(0xDC, 0xE3, 0xF0)
+                            } else {
+                                Color32::from_rgb(0x2A, 0x36, 0x52)
+                            },
+                        );
+                        p.rect_filled(
+                            egui::Rect::from_min_size(
+                                egui::pos2(rect.left(), rect.top() + 8.0),
+                                egui::vec2(3.0, rect.height() - 16.0),
+                            ),
+                            Rounding::same(1.5),
+                            ACCENT,
+                        );
+                    } else if resp.hovered() {
+                        p.rect_filled(
+                            rect,
+                            Rounding::same(8.0),
+                            if palette().light {
+                                Color32::from_black_alpha(10)
+                            } else {
+                                Color32::from_white_alpha(10)
+                            },
+                        );
+                    }
+                    let badge_rect = if compact {
+                        egui::Rect::from_center_size(rect.center(), egui::vec2(26.0, 26.0))
+                    } else {
+                        egui::Rect::from_center_size(
+                            egui::pos2(rect.left() + 25.0, rect.center().y),
+                            egui::vec2(26.0, 26.0),
+                        )
+                    };
+                    paint_badge(p, badge_rect, section.badge());
+                    if !compact {
+                        p.text(
+                            egui::pos2(rect.left() + 46.0, rect.center().y),
+                            egui::Align2::LEFT_CENTER,
+                            section.label(),
+                            egui::FontId::proportional(13.5),
+                            palette().text,
+                        );
+                    }
+                    if resp.on_hover_text(section.label()).clicked() {
+                        self.section = *section;
+                        self.status.clear();
+                    }
+                }
             });
         ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
             ui.add_space(8.0);
@@ -978,7 +1095,7 @@ impl SettingsApp {
                 ui.label(
                     RichText::new("Infinity OS · Ubuntu 26.04 LTS base")
                         .size(10.5)
-                        .color(TEXT_DIM),
+                        .color(palette().text_dim),
                 );
             }
         });
@@ -1133,9 +1250,9 @@ impl SettingsApp {
             });
         });
         egui::Frame::none()
-            .fill(SURFACE)
+            .fill(palette().surface)
             .rounding(Rounding::same(10.0))
-            .stroke(Stroke::new(1.0, BORDER))
+            .stroke(Stroke::new(1.0, palette().border))
             .inner_margin(Margin {
                 left: 16.0,
                 right: 16.0,
@@ -1156,15 +1273,13 @@ impl SettingsApp {
                     if button(ui, "Power off") {
                         if !run_power("poweroff") {
                             self.status =
-                                "Could not power off (infinity-power helper unavailable)"
-                                    .to_string();
+                                "Could not power off (infinity-power helper unavailable)".to_string();
                         }
                     }
                     ui.add_space(4.0);
-                    // Thin split between the power actions and Task Manager.
                     let (divider, _) =
                         ui.allocate_exact_size(egui::vec2(1.0, 22.0), egui::Sense::hover());
-                    ui.painter().rect_filled(divider, Rounding::same(0.0), BORDER);
+                    ui.painter().rect_filled(divider, Rounding::same(0.0), palette().border);
                     ui.add_space(4.0);
                     if button(ui, "Task Manager") {
                         let _ = Command::new("infinity-task-manager").spawn();
@@ -1174,9 +1289,11 @@ impl SettingsApp {
             });
         ui.add_space(10.0);
         card(ui, "Battery & idle", |ui| {
-            let mut changed = ui
-                .checkbox(&mut self.idle_enabled, "Enable idle actions (dim, lock, suspend)")
-                .changed();
+            let mut changed = false;
+            ui.horizontal(|ui| {
+                changed = toggle_switch(ui, &mut self.idle_enabled);
+                ui.label("Enable idle actions (dim, lock, suspend)");
+            });
             ui.horizontal(|ui| {
                 ui.label("Dim / blank screen after");
                 changed |= slider_save_on_release(ui, &mut self.idle_dim_min, 0..=120, " min");
@@ -1201,13 +1318,15 @@ impl SettingsApp {
                     })
                     .width(200.0)
                     .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut lid, "lock".into(), "Lock the screen");
-                        ui.selectable_value(&mut lid, "ignore".into(), "Do nothing");
-                        ui.selectable_value(
-                            &mut lid,
-                            "suspend".into(),
-                            "Suspend (installed system)",
-                        );
+                        if menu_check_item(ui, lid == "lock", "Lock the screen") {
+                            lid = "lock".into();
+                        }
+                        if menu_check_item(ui, lid == "ignore", "Do nothing") {
+                            lid = "ignore".into();
+                        }
+                        if menu_check_item(ui, lid == "suspend", "Suspend (installed system)") {
+                            lid = "suspend".into();
+                        }
                     });
                 if lid != self.lid_action {
                     self.lid_action = lid;
@@ -1220,7 +1339,7 @@ impl SettingsApp {
             ui.label(
                 RichText::new("0 minutes turns an idle action off. Applied by infinity-powerd; on the live USB session suspend falls back to locking.")
                     .size(11.5)
-                    .color(TEXT_DIM),
+                    .color(palette().text_dim),
             );
         });
     }
@@ -1232,15 +1351,13 @@ impl SettingsApp {
             "Wallpaper and accent colour are applied to the desktop immediately",
         );
         card(ui, "Background", |ui| {
-            ui.label(RichText::new("Choose a wallpaper preset").color(TEXT_DIM));
+            ui.label(RichText::new("Choose a wallpaper preset").color(palette().text_dim));
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
                 for (id, name, color) in WALLPAPERS {
                     let selected = self.wallpaper == *id;
                     let (tile, resp) = ui
                         .allocate_exact_size(egui::vec2(140.0, 80.0), egui::Sense::click());
-                    // Thumbnail of the real wallpaper picture, with the colour
-                    // as fallback when the file is not installed.
                     ui.painter().rect_filled(tile, Rounding::same(8.0), *color);
                     let preview = format!("/usr/share/backgrounds/infinity/{id}.png");
                     if std::path::Path::new(&preview).is_file() {
@@ -1263,11 +1380,10 @@ impl SettingsApp {
                             if selected {
                                 ACCENT
                             } else {
-                                Color32::from_white_alpha(45)
+                                if palette().light {Color32::from_black_alpha(45)} else {Color32::from_white_alpha(45)}
                             },
                         ),
                     );
-                    // Dark name strip so the label stays readable on every picture.
                     ui.painter().rect_filled(
                         egui::Rect::from_min_size(
                             egui::Pos2::new(tile.left() + 5.0, tile.bottom() - 24.0),
@@ -1284,7 +1400,6 @@ impl SettingsApp {
                         Color32::WHITE,
                     );
                     if selected {
-                        // Crisp vector check badge (no font glyph).
                         let check_rect = egui::Rect::from_min_size(
                             egui::Pos2::new(tile.right() - 24.0, tile.top() + 6.0),
                             egui::vec2(18.0, 18.0),
@@ -1301,10 +1416,10 @@ impl SettingsApp {
             ui.label(
                 RichText::new("Built-in wallpapers: /usr/share/backgrounds/infinity. The desktop and this preview update immediately.")
                     .size(11.0)
-                    .color(TEXT_DIM),
+                    .color(palette().text_dim),
             );
             ui.add_space(4.0);
-            ui.label(RichText::new("Or use an image from this computer").color(TEXT_DIM));
+            ui.label(RichText::new("Or use an image from this computer").color(palette().text_dim));
             ui.horizontal(|ui| {
                 ui.add(
                     egui::TextEdit::singleline(&mut self.image_path)
@@ -1325,7 +1440,7 @@ impl SettingsApp {
             ui.label(
                 RichText::new(format!("Active background: {}", self.wallpaper))
                     .size(11.5)
-                    .color(TEXT_DIM),
+                    .color(palette().text_dim),
             );
         });
         card(ui, "Accent colour", |ui| {
@@ -1340,7 +1455,7 @@ impl SettingsApp {
                         .fill(*color)
                         .rounding(Rounding::same(8.0))
                         .stroke(if selected {
-                            Stroke::new(2.5, Color32::WHITE)
+                            Stroke::new(2.5, palette().text)
                         } else {
                             Stroke::NONE
                         }),
@@ -1363,7 +1478,7 @@ impl SettingsApp {
             ui.label(
                 RichText::new("Themes and icon packs come from the Zorin OS GitHub organization (zorin-desktop-themes and zorin-icon-themes). Free desktop themes may be swapped at run time.")
                     .size(11.5)
-                    .color(TEXT_DIM),
+                    .color(palette().text_dim),
             );
             ui.add_space(4.0);
             let prev_mode = self.theme_mode.clone();
@@ -1374,8 +1489,12 @@ impl SettingsApp {
                     .selected_text(if self.theme_mode == "light" { "Light" } else { "Dark" })
                     .width(130.0)
                     .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut self.theme_mode, "dark".into(), "Dark");
-                        ui.selectable_value(&mut self.theme_mode, "light".into(), "Light");
+                        if menu_check_item(ui, self.theme_mode == "dark", "Dark") {
+                            self.theme_mode = "dark".into();
+                        }
+                        if menu_check_item(ui, self.theme_mode == "light", "Light") {
+                            self.theme_mode = "light".into();
+                        }
                     });
                 ui.add_space(12.0);
                 ui.label("Taskbar");
@@ -1390,13 +1509,13 @@ impl SettingsApp {
                     .width(190.0)
                     .show_ui(ui, |ui| {
                         for (id, name) in TASKBAR_LAYOUTS {
-                            ui.selectable_value(&mut self.taskbar_align, (*id).to_string(), *name);
+                            if menu_check_item(ui, self.taskbar_align == *id, *name) {
+                                self.taskbar_align = (*id).to_string();
+                            }
                         }
                     });
             });
             if self.theme_mode != prev_mode {
-                // Couple color-scheme with the GTK theme variant so GTK3 and
-                // libadwaita apps do not end up in opposite modes.
                 let light = self.theme_mode == "light";
                 let swapped = if light {
                     self.gtk_theme.strip_suffix("-Dark").map(|b| format!("{b}-Light"))
@@ -1411,6 +1530,9 @@ impl SettingsApp {
             }
             if self.theme_mode != prev_mode || self.taskbar_align != prev_align {
                 self.apply_theme_system();
+                if self.theme_mode != prev_mode {
+                    apply_theme_light(ui.ctx(), resolve_light(&self.config, "theme_settings"));
+                }
             }
             ui.add_space(6.0);
             let prev_gtk = self.gtk_theme.clone();
@@ -1422,7 +1544,9 @@ impl SettingsApp {
                     .width(230.0)
                     .show_ui(ui, |ui| {
                         for (id, name) in GTK_THEMES {
-                            ui.selectable_value(&mut self.gtk_theme, (*id).to_string(), *name);
+                            if menu_check_item(ui, self.gtk_theme == *id, *name) {
+                                self.gtk_theme = (*id).to_string();
+                            }
                         }
                     });
                 ui.add_space(10.0);
@@ -1432,7 +1556,9 @@ impl SettingsApp {
                     .width(190.0)
                     .show_ui(ui, |ui| {
                         for id in ICON_THEMES {
-                            ui.selectable_value(&mut self.icon_theme, (*id).to_string(), *id);
+                            if menu_check_item(ui, self.icon_theme == *id, *id) {
+                                self.icon_theme = (*id).to_string();
+                            }
                         }
                     });
             });
@@ -1449,7 +1575,9 @@ impl SettingsApp {
                     .width(190.0)
                     .show_ui(ui, |ui| {
                         for id in CURSOR_THEMES {
-                            ui.selectable_value(&mut self.cursor_theme, (*id).to_string(), *id);
+                            if menu_check_item(ui, self.cursor_theme == *id, *id) {
+                                self.cursor_theme = (*id).to_string();
+                            }
                         }
                     });
                 ui.add_space(8.0);
@@ -1465,7 +1593,9 @@ impl SettingsApp {
                     .width(110.0)
                     .show_ui(ui, |ui| {
                         for (id, name, _) in CURSOR_COLORS {
-                            ui.selectable_value(&mut self.cursor_color, (*id).to_string(), *name);
+                            if menu_check_item(ui, self.cursor_color == *id, *name) {
+                                self.cursor_color = (*id).to_string();
+                            }
                         }
                     });
                 ui.add_space(10.0);
@@ -1484,15 +1614,91 @@ impl SettingsApp {
                 self.theme_mode = "dark".into();
                 self.accent = "cyan".into();
                 self.taskbar_align = "center".into();
+                self.component_themes.clear();
+                for (key, _, _) in COMPONENT_THEMES {
+                    self.component_themes.insert(key.to_string(), "system".to_string());
+                }
+                self.taskbar_style = "classic".into();
+                self.search_visible = true;
                 self.apply_theme_system();
+                apply_theme_light(ui.ctx(), resolve_light(&self.config, "theme_settings"));
             }
             ui.add_space(4.0);
             ui.label(
                 RichText::new("Apply writes GTK 3/4 settings, GVfs settings, labwc window decorations and Infinity shell settings, then reloads labwc.")
                     .size(11.0)
-                    .color(TEXT_DIM),
+                    .color(palette().text_dim),
             );
         });
+        let mut themes = self.component_themes.clone();
+        let mut new_taskbar_style = self.taskbar_style.clone();
+        let mut new_search = self.search_visible;
+        let mut changed_key: Option<String> = None;
+        card(ui, "Appearance by component", |ui| {
+            ui.label(
+                RichText::new("System follows the global Mode above. Dark or Light pins that component. Saved in settings.conf and applied live where the component supports it.")
+                    .size(11.5)
+                    .color(palette().text_dim),
+            );
+            ui.add_space(4.0);
+            for (key, label, desc) in COMPONENT_THEMES {
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.set_width(230.0);
+                        ui.label(RichText::new(*label).strong().size(13.0).color(palette().text));
+                        ui.label(RichText::new(*desc).size(11.0).color(palette().text_dim));
+                    });
+                    let entry = themes.entry(key.to_string()).or_insert_with(|| "system".to_string());
+                    let mut current = entry.clone();
+                    segmented_theme(ui, &mut current);
+                    if current != *entry {
+                        *entry = current;
+                        changed_key = Some(key.to_string());
+                    }
+                });
+                ui.add_space(4.0);
+            }
+            ui.separator();
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(RichText::new("Taskbar style").strong().size(13.0).color(palette().text));
+                    ui.label(RichText::new("Classic: solid bar. Smooth: floating rounded bar.").size(11.0).color(palette().text_dim));
+                });
+                segmented_choice(ui, &mut new_taskbar_style, &[("classic", "Classic"), ("smooth", "Smooth")]);
+            });
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(RichText::new("Search on taskbar").strong().size(13.0).color(palette().text));
+                    ui.label(RichText::new("Show the Search button/box on the taskbar.").size(11.0).color(palette().text_dim));
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    toggle_switch(ui, &mut new_search);
+                });
+            });
+        });
+        if let Some(key) = changed_key {
+            self.component_themes = themes;
+            self.save_config();
+            if key == "theme_settings" {
+                let light = resolve_light(&self.config, "theme_settings");
+                apply_theme_light(ui.ctx(), light);
+            }
+            if let Some((_, label, _)) = COMPONENT_THEMES.iter().find(|(k, _, _)| *k == key) {
+                self.status = format!("{label} theme saved");
+            }
+        }
+        if new_taskbar_style != self.taskbar_style {
+            self.taskbar_style = new_taskbar_style;
+            self.save_config();
+            self.status = "Taskbar style saved".to_string();
+        }
+        if new_search != self.search_visible {
+            self.search_visible = new_search;
+            self.save_config();
+            self.status = "Search visibility saved".to_string();
+        }
         card(ui, "Desktop icons and taskbar", |ui| {
             ui.label("The desktop uses a Windows 11 layout: centered or left taskbar, rounded windows, Start menu, quick settings, window buttons and desktop context menu. Right-click empty taskbar space for Light/Dark theme, alignment and pin/unpin options; Mode and Taskbar above do the same from Settings.");
             ui.label("Drag desktop icons to reorder them. Right-click the desktop for New folder, New document, Open terminal, Select all, Change wallpaper and Take screenshot.");
@@ -1533,12 +1739,12 @@ impl SettingsApp {
             ui.add_space(6.0);
             ui.label(
                 RichText::new("Use the Wi-Fi button in the taskbar to scan and connect to a network. Wired Ethernet connects automatically.")
-                    .color(TEXT_DIM)
+                    .color(palette().text_dim)
                     .size(12.0),
             );
             ui.label(
                 RichText::new(format!("If Wi-Fi fails, Save Wi-Fi report writes driver, firmware, rfkill and NetworkManager logs to {}/wifi-report.txt.", home_dir().display()))
-                    .color(TEXT_DIM)
+                    .color(palette().text_dim)
                     .size(11.5),
             );
         });
@@ -1589,7 +1795,7 @@ impl SettingsApp {
                 }
             });
             ui.add_space(6.0);
-            ui.label(RichText::new(format!("Flatpak: {} · Ubuntu packages: apt / dpkg", cmd_output("flatpak", &["--version"]).lines().next().unwrap_or("not available"))).size(11.5).color(TEXT_DIM));
+            ui.label(RichText::new(format!("Flatpak: {} · Ubuntu packages: apt / dpkg", cmd_output("flatpak", &["--version"]).lines().next().unwrap_or("not available"))).size(11.5).color(palette().text_dim));
         });
         card(ui, "Installed applications", |ui| {
             let apt_count = installed_packages().len();
@@ -1599,7 +1805,7 @@ impl SettingsApp {
                     self.app_count, apt_count
                 ))
                 .size(11.5)
-                .color(TEXT_DIM),
+                .color(palette().text_dim),
             );
             ui.add_space(6.0);
             let mut launch: Option<usize> = None;
@@ -1609,7 +1815,7 @@ impl SettingsApp {
                 .show(ui, |ui| {
                     for (index, app) in self.apps.iter().enumerate() {
                         egui::Frame::none()
-                            .fill(ELEVATED)
+                            .fill(palette().elevated)
                             .rounding(Rounding::same(8.0))
                             .inner_margin(Margin::symmetric(12.0, 8.0))
                             .show(ui, |ui| {
@@ -1631,7 +1837,7 @@ impl SettingsApp {
                                         ui.label(
                                             RichText::new(format!("{} · {}", app.source, executable))
                                                 .size(10.5)
-                                                .color(TEXT_DIM),
+                                                .color(palette().text_dim),
                                         );
                                     });
                                     ui.with_layout(
@@ -1699,7 +1905,9 @@ impl SettingsApp {
                     .width(230.0)
                     .show_ui(ui, |ui| {
                         for tz in TIMEZONES {
-                            ui.selectable_value(&mut self.timezone, (*tz).to_string(), *tz);
+                            if menu_check_item(ui, self.timezone == *tz, *tz) {
+                                self.timezone = (*tz).to_string();
+                            }
                         }
                     });
                 if primary_button(ui, "Apply timezone", true) {
@@ -1713,7 +1921,7 @@ impl SettingsApp {
             ui.label(
                 RichText::new("The clock syncs from an internet time server at boot. Use Sync time now after connecting to Wi-Fi.")
                     .size(11.5)
-                    .color(TEXT_DIM),
+                    .color(palette().text_dim),
             );
         });
         card(ui, "Language & region", |ui| {
@@ -1723,16 +1931,12 @@ impl SettingsApp {
                     .width(260.0)
                     .show_ui(ui, |ui| {
                         for (code, name) in LANGUAGES {
-                            ui.selectable_value(
-                                &mut self.language,
-                                (*code).to_string(),
-                                format!("{name} ({code})"),
-                            );
+                            if menu_check_item(ui, self.language == *code, &format!("{name} ({code})")) {
+                                self.language = (*code).to_string();
+                            }
                         }
                     });
                 if primary_button(ui, "Apply", true) {
-                    // language can come from settings.conf; only allowlisted
-                    // values may reach the root-owned locale file.
                     if LANGUAGES.iter().any(|(code, _)| *code == self.language) {
                         let _ = write_system_file(
                             "/etc/default/locale",
@@ -1757,10 +1961,42 @@ impl SettingsApp {
             ui.horizontal_wrapped(|ui| {
                 for (code, name) in LAYOUTS {
                     let selected = self.layout == *code;
-                    if ui
-                        .selectable_label(selected, format!("{name} ({code})"))
-                        .clicked()
-                    {
+                    let (response, painter) = ui.allocate_painter(
+                        egui::vec2(150.0, 32.0),
+                        egui::Sense::click(),
+                    );
+                    let rect = response.rect;
+                    let fill = if selected {
+                        ACCENT_BLUE
+                    } else {
+                        palette().elevated
+                    };
+                    let stroke = if selected {
+                        Stroke::new(1.0, palette().text)
+                    } else {
+                        Stroke::NONE
+                    };
+                    painter.rect_filled(rect, Rounding::same(7.0), fill);
+                    painter.rect_stroke(rect, Rounding::same(7.0), stroke);
+                    if selected {
+                        let c = egui::pos2(rect.left() + 14.0, rect.center().y);
+                        painter.add(egui::Shape::line(
+                            vec![c + egui::vec2(-4.0, 0.0), c + egui::vec2(-1.0, 3.0), c + egui::vec2(4.0, -3.0)],
+                            Stroke::new(2.0, Color32::WHITE),
+                        ));
+                    }
+                    painter.text(
+                        rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        format!("{name} ({code})"),
+                        egui::FontId::proportional(14.0),
+                        if selected {
+                            palette().text
+                        } else {
+                            palette().text_dim
+                        },
+                    );
+                    if response.clicked() {
                         self.layout = (*code).to_string();
                     }
                 }
@@ -1774,7 +2010,7 @@ impl SettingsApp {
             ui.label(
                 RichText::new("Shortcuts: Super opens the desktop menu, Super+F Files, Super+B Brave, Super+M Task Manager, Ctrl+Shift+Esc Task Manager, Print takes a screenshot.")
                     .size(11.5)
-                    .color(TEXT_DIM),
+                    .color(palette().text_dim),
             );
         });
         card(ui, "Typing", |ui| {
@@ -1797,7 +2033,9 @@ impl SettingsApp {
                     .width(190.0)
                     .show_ui(ui, |ui| {
                         for id in CURSOR_THEMES {
-                            ui.selectable_value(&mut self.cursor_theme, (*id).to_string(), *id);
+                            if menu_check_item(ui, self.cursor_theme == *id, *id) {
+                                self.cursor_theme = (*id).to_string();
+                            }
                         }
                     });
                 ui.add_space(8.0);
@@ -1822,7 +2060,7 @@ impl SettingsApp {
                         .fill(*color)
                         .rounding(Rounding::same(7.0))
                         .stroke(if selected {
-                            Stroke::new(2.5, Color32::WHITE)
+                            Stroke::new(2.5, palette().text)
                         } else {
                             Stroke::NONE
                         }),
@@ -1835,11 +2073,23 @@ impl SettingsApp {
             ui.label(
                 RichText::new("A colour other than Default writes an Infinity Xcursor theme into ~/.local/share/icons, so labwc, XWayland and GTK apps all use the same pointer.")
                     .size(11.0)
-                    .color(TEXT_DIM),
+                    .color(palette().text_dim),
             );
             ui.add_space(4.0);
-            ui.checkbox(&mut self.natural_scroll, "Natural scrolling (touchpad)");
-            ui.checkbox(&mut self.tap_click, "Tap to click");
+            ui.horizontal(|ui| {
+                let changed = toggle_switch(ui, &mut self.natural_scroll);
+                ui.label("Natural scrolling (touchpad)");
+                if changed {
+                    self.apply_pointer_settings();
+                }
+            });
+            ui.horizontal(|ui| {
+                let changed = toggle_switch(ui, &mut self.tap_click);
+                ui.label("Tap to click");
+                if changed {
+                    self.apply_pointer_settings();
+                }
+            });
             ui.add_space(10.0);
             ui.separator();
             ui.add_space(6.0);
@@ -1847,7 +2097,7 @@ impl SettingsApp {
             ui.label(
                 RichText::new("Scales the Infinity desktop, Settings and Terminal for high-DPI screens.")
                     .size(11.5)
-                    .color(TEXT_DIM),
+                    .color(palette().text_dim),
             );
             ui.horizontal(|ui| {
                 ui.add(
@@ -1868,7 +2118,7 @@ impl SettingsApp {
             ui.label(
                 RichText::new("Pointer theme, size and colour are written to ~/.config/labwc/environment, GTK 3/4 settings and gsettings (XCURSOR_THEME / XCURSOR_SIZE / cursor-theme / cursor-size). Natural scrolling and tap-to-click update the <libinput> block in ~/.config/labwc/rc.xml. Everything reloads with labwc --reconfigure.")
                     .size(11.5)
-                    .color(TEXT_DIM),
+                    .color(palette().text_dim),
             );
         });
     }
@@ -1898,7 +2148,7 @@ impl SettingsApp {
             ui.label(
                 RichText::new(format!("Saved to /etc/infinity/privacy.conf and {}/.config/infinity-desktop/settings.conf.", home_dir().display()))
                     .size(11.0)
-                    .color(TEXT_DIM),
+                    .color(palette().text_dim),
             );
         });
         card(ui, "Recent activity", |ui| {
@@ -1945,7 +2195,7 @@ impl SettingsApp {
             ui.label(
                 RichText::new("UFW blocks unsolicited incoming connections. Rules and status come from the real ufw command.")
                     .size(11.0)
-                    .color(TEXT_DIM),
+                    .color(palette().text_dim),
             );
             collapsible_output(ui, "ufw-status", "Show firewall status output", &self.firewall_text);
         });
@@ -2233,7 +2483,7 @@ impl eframe::App for SettingsApp {
             .exact_width(if self.sidebar_compact { 68.0 } else { 236.0 })
             .frame(
                 egui::Frame::none()
-                    .fill(SIDEBAR)
+                    .fill(palette().sidebar)
                     .inner_margin(Margin::symmetric(12.0, 8.0)),
             )
             .show(ctx, |ui| {
@@ -2243,18 +2493,22 @@ impl eframe::App for SettingsApp {
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::none()
-                    .fill(CANVAS)
+                    .fill(palette().canvas)
                     .inner_margin(Margin::symmetric(26.0, 22.0)),
             )
             .show(ctx, |ui| {
                 if !self.status.is_empty() {
                     egui::Frame::none()
-                        .fill(Color32::from_rgb(0x1D, 0x2B, 0x40))
+                        .fill(if palette().light {
+                            Color32::from_rgb(0xDC, 0xE3, 0xF0)
+                        } else {
+                            Color32::from_rgb(0x1D, 0x2B, 0x40)
+                        })
                         .rounding(Rounding::same(7.0))
                         .inner_margin(Margin::symmetric(12.0, 8.0))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
-                            ui.label(RichText::new(&self.status).size(12.0).color(ACCENT));
+                            ui.label(RichText::new(&self.status).size(12.0).color(if palette().light { ACCENT_BLUE } else { ACCENT }));
                         });
                     ui.add_space(8.0);
                 }

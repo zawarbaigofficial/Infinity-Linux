@@ -1067,6 +1067,14 @@ install_apps() {
   install -Dm0755 "${RUST_DIR}/desktop/infinity-wifi-report.sh" \
     "${ROOTFS}/usr/bin/infinity-wifi-report"
   install -Dm0755 "${RUST_DIR}/desktop/infinity-session.sh" "${ROOTFS}/usr/bin/infinity-session"
+  # Install boot splash script and initramfs-tools hooks to system and share (for installer)
+  install -Dm0755 "${RUST_DIR}/boot/infinity-splash.sh" "${ROOTFS}/usr/bin/infinity-splash"
+  install -Dm0755 "${RUST_DIR}/boot/initramfs-tools/hooks/infinity-splash" "${ROOTFS}/etc/initramfs-tools/hooks/infinity-splash"
+  install -Dm0755 "${RUST_DIR}/boot/initramfs-tools/hooks/infinity-splash" "${ROOTFS}/usr/share/infinity/initramfs-tools/hooks/infinity-splash"
+  install -Dm0755 "${RUST_DIR}/boot/initramfs-tools/scripts/init-top/infinity-splash" "${ROOTFS}/etc/initramfs-tools/scripts/init-top/infinity-splash"
+  install -Dm0755 "${RUST_DIR}/boot/initramfs-tools/scripts/init-top/infinity-splash" "${ROOTFS}/usr/share/infinity/initramfs-tools/scripts/init-top/infinity-splash"
+  install -Dm0755 "${RUST_DIR}/boot/initramfs-tools/scripts/init-bottom/infinity-splash" "${ROOTFS}/etc/initramfs-tools/scripts/init-bottom/infinity-splash"
+  install -Dm0755 "${RUST_DIR}/boot/initramfs-tools/scripts/init-bottom/infinity-splash" "${ROOTFS}/usr/share/infinity/initramfs-tools/scripts/init-bottom/infinity-splash"
   install -Dm0755 "${RUST_DIR}/desktop/infinity-session-gate.sh" \
     "${ROOTFS}/usr/bin/infinity-session-gate"
   # Disk installer (TUI, started from the desktop icon inside Infinity Terminal).
@@ -1249,7 +1257,7 @@ build_initramfs() {
   cp -L "${busybox}" "${INITRAMFS_DIR}/bin/busybox"
   local applet
   for applet in sh mount umount mkdir modprobe insmod sleep switch_root cat ls \
-    dmesg echo lsmod blkid losetup tr head find; do
+    dmesg echo lsmod blkid losetup tr head find stty dd tail kill; do
     ln -sf /bin/busybox "${INITRAMFS_DIR}/bin/${applet}"
   done
 
@@ -1299,6 +1307,8 @@ build_initramfs() {
   [ "${copied}" -gt 0 ] || warn "no kernel modules in the initramfs; the ISO may not find its live medium"
   depmod -b "${INITRAMFS_DIR}" "${version}" 2>/dev/null || warn "depmod failed"
   install -Dm0755 "${RUST_DIR}/boot/initramfs-init.sh" "${INITRAMFS_DIR}/init"
+  # Install Infinity boot splash animator into initramfs
+  install -Dm0755 "${RUST_DIR}/boot/infinity-splash.sh" "${INITRAMFS_DIR}/bin/infinity-splash"
 
   mkdir -p "${ISO_ROOT}/boot"
   ( cd "${INITRAMFS_DIR}" && find . -print0 | cpio --null -o --format=newc --quiet | gzip -1 ) \

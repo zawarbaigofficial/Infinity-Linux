@@ -1,0 +1,28 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# initramfs-tools init-top script to start Infinity boot splash
+
+PREREQ=""
+
+prereqs() {
+  echo "$PREREQ"
+}
+
+case $1 in
+  prereqs)
+    prereqs
+    exit 0
+    ;;
+esac
+
+# Start boot splash early if supported and enabled
+if [ -x /bin/infinity-splash ] && /bin/infinity-splash enabled; then
+  mkdir -p /run
+  : > /run/infinity-boot.log
+  if [ -w /proc/sys/kernel/printk ]; then
+    echo "1 4 1 7" > /proc/sys/kernel/printk 2>/dev/null || true
+  fi
+  /bin/infinity-splash run --tty /dev/tty0 --log /run/infinity-boot.log --pidfile /run/infinity-splash.pid </dev/null >/dev/null 2>&1 &
+fi
+
+exit 0

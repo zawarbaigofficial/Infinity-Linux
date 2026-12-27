@@ -12,7 +12,8 @@
 //!   * explicit refresh (`force_rescan = true`): ask NetworkManager to rescan
 //!     first. The UI throttles this so it does not spam the radio.
 
-use std::process::Command;
+use std::io::Write;
+use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 
 #[derive(Debug, Clone)]
@@ -239,6 +240,27 @@ pub fn spawn_scan(force_rescan: bool) -> Receiver<NetworkSnapshot> {
     rx
 }
 
+// Wi-Fi password fed via nmcli --ask stdin, never argv; PSK only (EAP identity prompt limitation).
+
+pub fn set_wifi_enabled(on: bool) -> Result<String, String> {
+    if on {
+        enable_wifi()
+    } else {
+        let res = Command::new("timeout")
+            .args(["15", "nmcli", "radio", "wifi", "off"])
+            .env("LC_ALL", "C")
+            .output();
+        match res {
+            Ok(out) if out.status.success() => Ok("Wi-Fi disabled".to_string()),
+            Ok(out) => {
+                let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                Err(if err.is_empty() { "Could not disable Wi-Fi".to_string() } else { err })
+            }
+            Err(e) => Err(format!("cannot run nmcli: {e}")),
+        }
+    }
+}
+
 pub fn enable_wifi() -> Result<String, String> {
     let _ = Command::new("rfkill").args(["unblock", "wifi"]).output();
     let _ = Command::new("nmcli")
@@ -275,19 +297,36 @@ pub fn enable_wifi() -> Result<String, String> {
 }
 
 pub fn connect(ssid: &str, password: Option<&str>) -> Result<String, String> {
+    // Never pass the Wi-Fi password as a command-line argument: argv is
+    // world-readable via /proc/<pid>/cmdline while nmcli runs. With
+    // --ask, nmcli prompts for the password and we feed it on stdin.
+    let password = password.filter(|pw| !pw.is_empty());
     let mut cmd = Command::new("timeout");
-    cmd.arg("60")
-        .arg("nmcli")
-        .args(["device", "wifi", "connect", ssid]);
-    if let Some(pw) = password {
-        if !pw.is_empty() {
-            cmd.arg("password").arg(pw);
-        }
+    cmd.arg("60").arg("nmcli");
+    if password.is_some() {
+        cmd.arg("--ask");
     }
+    cmd.args(["device", "wifi", "connect", ssid]);
     cmd.env("LC_ALL", "C");
-    let output = cmd
-        .output()
-        .map_err(|err| format!("cannot run nmcli: {err}"))?;
+    let output = match password {
+        Some(pw) => {
+            cmd.stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            let mut child = cmd
+                .spawn()
+                .map_err(|err| format!("cannot run nmcli: {err}"))?;
+            if let Some(mut stdin) = child.stdin.take() {
+                let _ = writeln!(stdin, "{pw}");
+            }
+            child
+                .wait_with_output()
+                .map_err(|err| format!("cannot run nmcli: {err}"))?
+        }
+        None => cmd
+            .output()
+            .map_err(|err| format!("cannot run nmcli: {err}"))?,
+    };
     if output.status.success() {
         Ok(format!("Connected to {ssid}"))
     } else {

@@ -36,22 +36,34 @@ use infinity_desktop::system::{self, DesktopPrefs};
 use infinity_desktop::theme;
 use infinity_desktop::windows::{WindowCmd, WindowList, WindowInfo};
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static IS_TASKBAR: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn mark_taskbar() {
+    IS_TASKBAR.store(true, Ordering::Relaxed);
+}
+
 /// Current taskbar/popup palette, following `theme_mode` in settings.conf.
-/// Cached for one second so drawing code can call it freely; the taskbar
-/// reloads prefs every second, so a Light/Dark switch shows up promptly.
+/// Cached for one second so drawing code can call it freely.
 fn pal() -> theme::Palette {
     thread_local! {
-        static CACHE: std::cell::Cell<(u64, bool)> = const { std::cell::Cell::new((0, false)) };
+        static CACHE: std::cell::Cell<(u64, bool, bool)> = const { std::cell::Cell::new((0, false, false)) };
     }
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
+    let is_tb = IS_TASKBAR.load(Ordering::Relaxed);
     CACHE.with(|c| {
-        let (at, light) = c.get();
-        if at != now {
-            let light = system::load_prefs().light();
-            c.set((now, light));
+        let (at, light, tb) = c.get();
+        if at != now || tb != is_tb {
+            let light = if is_tb {
+                system::load_prefs().taskbar_light()
+            } else {
+                system::load_prefs().menus_light()
+            };
+            c.set((now, light, is_tb));
             theme::palette(light)
         } else {
             theme::palette(light)
@@ -96,14 +108,22 @@ where
             .with_app_id(app_id)
             .with_decorations(false)
             .with_inner_size(size)
-            .with_resizable(false),
+            .with_resizable(false)
+            .with_transparent(true),
         ..Default::default()
     };
+    let is_tb = app_id == "infinity-taskbar";
     let res = eframe::run_native(
         title,
         options,
         Box::new(move |cc| {
-            theme::apply_mode(&cc.egui_ctx, system::load_prefs().light());
+            let prefs = system::load_prefs();
+            let light = if is_tb {
+                prefs.taskbar_light()
+            } else {
+                prefs.menus_light()
+            };
+            theme::apply_mode(&cc.egui_ctx, light);
             egui_extras::install_image_loaders(&cc.egui_ctx);
             Ok(Box::new(build(cc)) as Box<dyn eframe::App>)
         }),
@@ -154,11 +174,187 @@ fn close_self(ctx: &egui::Context) {
     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
 }
 
-fn popup_frame() -> egui::Frame {
-    egui::Frame::none()
-        .fill(pal().popup)
-        .inner_margin(Margin::same(14.0))
-        .stroke(Stroke::new(1.0, pal().border_strong))
+fn menu_popup_frame() -> egui::Frame {
+    theme::menu_frame(&pal())
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Copy, PartialEq)]
+enum MenuIcon {
+    None,
+    Check,
+    Power,
+    Restart,
+    Lock,
+    Globe,
+    Wifi,
+    Settings,
+    Pin,
+    Unpin,
+    Close,
+    Minimize,
+    Maximize,
+    Restore,
+    Switch,
+    Search,
+    Desktop,
+    Sun,
+    Moon,
+    AlignCenter,
+    AlignLeft,
+    Classic,
+    Smooth,
+    TaskManager,
+    Folder,
+}
+
+fn draw_menu_icon(p: &egui::Painter, center: Pos2, icon: MenuIcon, color: Color32, accent: Color32) {
+    match icon {
+    MenuIcon::None => {}
+    MenuIcon::Check => {
+        theme::draw_check(p, center, color);
+    }
+    MenuIcon::Power => {
+        theme::draw_power(p, center, color);
+    }
+    MenuIcon::Restart => {
+        theme::draw_restart(p, center, color);
+    }
+    MenuIcon::Lock => {
+        theme::draw_lock(p, center, color);
+    }
+    MenuIcon::Globe => {
+        theme::draw_globe(p, center, 7.0, color);
+    }
+    MenuIcon::Wifi => {
+        apps::draw_wifi_glyph(p, center + Vec2::new(0.0, 2.0), color);
+    }
+    MenuIcon::Settings => {
+        p.circle_stroke(center, 5.0, Stroke::new(1.3, color));
+        for i in 0..4 {
+            let angle = i as f32 * std::f32::consts::FRAC_PI_2;
+            let dir = Vec2::angled(angle);
+            p.line_segment([center + dir * 5.0, center + dir * 7.5], Stroke::new(1.3, color));
+        }
+    }
+    MenuIcon::Pin => {
+        p.line_segment([center + Vec2::new(-3.0, -5.0), center + Vec2::new(3.0, 5.0)], Stroke::new(1.3, color));
+        p.line_segment([center + Vec2::new(-5.0, -5.0), center + Vec2::new(-1.0, -5.0)], Stroke::new(1.5, color));
+    }
+    MenuIcon::Unpin => {
+        p.line_segment([center + Vec2::new(-3.0, -5.0), center + Vec2::new(3.0, 5.0)], Stroke::new(1.3, color));
+        p.line_segment([center + Vec2::new(2.0, -5.0), center + Vec2::new(5.0, -2.0)], Stroke::new(1.3, color));
+    }
+    MenuIcon::Close => {
+        theme::draw_close_x(p, center, color);
+    }
+    MenuIcon::Minimize => {
+        p.line_segment([center + Vec2::new(-5.0, 1.0), center + Vec2::new(5.0, 1.0)], Stroke::new(1.3, color));
+    }
+    MenuIcon::Maximize => {
+        p.rect_stroke(Rect::from_center_size(center, Vec2::splat(10.0)), Rounding::same(1.5), Stroke::new(1.3, color));
+    }
+    MenuIcon::Restore => {
+        p.rect_stroke(Rect::from_center_size(center + Vec2::new(-1.5, 1.5), Vec2::splat(8.0)), Rounding::same(1.0), Stroke::new(1.1, color));
+        p.rect_stroke(Rect::from_center_size(center + Vec2::new(1.5, -1.5), Vec2::splat(8.0)), Rounding::same(1.0), Stroke::new(1.1, color));
+    }
+    MenuIcon::Switch => {
+        p.rect_stroke(Rect::from_center_size(center + Vec2::new(-2.0, -2.0), Vec2::new(9.0, 7.0)), Rounding::same(1.0), Stroke::new(1.1, color));
+        p.rect_stroke(Rect::from_center_size(center + Vec2::new(2.0, 2.0), Vec2::new(9.0, 7.0)), Rounding::same(1.0), Stroke::new(1.1, color));
+    }
+    MenuIcon::Search => {
+        p.circle_stroke(center + Vec2::new(-1.5, -1.5), 4.5, Stroke::new(1.3, color));
+        p.line_segment([center + Vec2::new(1.5, 1.5), center + Vec2::new(5.5, 5.5)], Stroke::new(1.3, color));
+    }
+    MenuIcon::Desktop => {
+        p.rect_stroke(Rect::from_center_size(center, Vec2::new(12.0, 9.0)), Rounding::same(1.5), Stroke::new(1.3, color));
+        p.line_segment([center + Vec2::new(-3.0, 5.5), center + Vec2::new(3.0, 5.5)], Stroke::new(1.3, color));
+    }
+    MenuIcon::Sun => {
+        p.circle_filled(center, 3.5, color);
+        for i in 0..4 {
+            let angle = i as f32 * std::f32::consts::FRAC_PI_2;
+            let dir = Vec2::angled(angle);
+            p.line_segment([center + dir * 5.0, center + dir * 7.0], Stroke::new(1.2, color));
+        }
+    }
+    MenuIcon::Moon => {
+        p.circle_filled(center, 4.5, color);
+        p.circle_filled(center + Vec2::new(2.0, -1.0), 3.8, pal().acrylic);
+    }
+    MenuIcon::AlignCenter => {
+        p.line_segment([center + Vec2::new(-5.0, -4.0), center + Vec2::new(5.0, -4.0)], Stroke::new(1.3, color));
+        p.line_segment([center + Vec2::new(-3.0, 0.0), center + Vec2::new(3.0, 0.0)], Stroke::new(1.3, color));
+        p.line_segment([center + Vec2::new(-5.0, 4.0), center + Vec2::new(5.0, 4.0)], Stroke::new(1.3, color));
+    }
+    MenuIcon::AlignLeft => {
+        p.line_segment([center + Vec2::new(-5.0, -4.0), center + Vec2::new(5.0, -4.0)], Stroke::new(1.3, color));
+        p.line_segment([center + Vec2::new(-5.0, 0.0), center + Vec2::new(1.0, 0.0)], Stroke::new(1.3, color));
+        p.line_segment([center + Vec2::new(-5.0, 4.0), center + Vec2::new(5.0, 4.0)], Stroke::new(1.3, color));
+    }
+    MenuIcon::Classic => {
+        p.rect_filled(Rect::from_center_size(center, Vec2::new(13.0, 10.0)), Rounding::same(2.0), color);
+    }
+    MenuIcon::Smooth => {
+        p.rect_filled(Rect::from_center_size(center, Vec2::new(13.0, 8.0)), Rounding::same(4.0), color);
+    }
+    MenuIcon::TaskManager => {
+        p.rect_stroke(Rect::from_center_size(center, Vec2::new(12.0, 10.0)), Rounding::same(1.5), Stroke::new(1.3, color));
+        p.line_segment([center + Vec2::new(-4.0, 1.0), center + Vec2::new(-1.0, -2.0)], Stroke::new(1.3, accent));
+        p.line_segment([center + Vec2::new(-1.0, -2.0), center + Vec2::new(1.0, 3.0)], Stroke::new(1.3, accent));
+        p.line_segment([center + Vec2::new(1.0, 3.0), center + Vec2::new(4.0, -2.0)], Stroke::new(1.3, accent));
+    }
+    MenuIcon::Folder => {
+        p.rect_filled(Rect::from_min_max(center + Vec2::new(-6.0, -3.0), center + Vec2::new(6.0, 5.0)), Rounding::same(1.5), color);
+        p.rect_filled(Rect::from_min_max(center + Vec2::new(-6.0, -6.0), center + Vec2::new(-1.0, -3.0)), Rounding::same(1.0), color);
+    }
+    }
+}
+
+fn menu_row(
+    ui: &mut egui::Ui,
+    label: &str,
+    icon: MenuIcon,
+    checked: Option<bool>,
+    toggle: Option<bool>,
+    accent: Color32,
+) -> bool {
+    let pal = pal();
+    let row_sz = Vec2::new(ui.available_width(), 34.0);
+    let (rect, resp) = ui.allocate_exact_size(row_sz, egui::Sense::click());
+    let p = ui.painter();
+    if resp.hovered() {
+        p.rect_filled(rect, Rounding::same(7.0), pal.menu_hover);
+    }
+    let center_y = rect.center().y;
+    if icon != MenuIcon::None {
+        draw_menu_icon(p, Pos2::new(rect.left() + 20.0, center_y), icon, pal.text, accent);
+    }
+    p.text(
+        Pos2::new(rect.left() + 42.0, center_y),
+        Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(12.5),
+        pal.text,
+    );
+    if let Some(on) = toggle {
+        let toggle_rect = Rect::from_center_size(Pos2::new(rect.right() - 26.0, center_y), Vec2::new(36.0, 20.0));
+        theme::draw_toggle(p, toggle_rect, on, accent, &pal);
+    } else if let Some(true) = checked {
+        theme::draw_check(p, Pos2::new(rect.right() - 24.0, center_y), accent);
+    }
+    resp.clicked()
+}
+
+fn icon_close_button(ui: &mut egui::Ui) -> bool {
+    let pal = pal();
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(28.0), egui::Sense::click());
+    let p = ui.painter();
+    if resp.hovered() {
+        p.rect_filled(rect, Rounding::same(6.0), pal.menu_hover);
+    }
+    theme::draw_close_x(p, rect.center(), pal.text);
+    resp.clicked()
 }
 
 // ---------------------------------------------------------------------------
@@ -203,7 +399,7 @@ struct TaskbarApp {
 impl TaskbarApp {
     fn new(_cc: &eframe::CreationContext<'_>) -> Self {
         let prefs = system::load_prefs();
-        let applied_light = prefs.light();
+        let applied_light = prefs.taskbar_light();
         let (clock, date) = system::clock_strings(&prefs);
         let battery = system::battery_info();
         Self {
@@ -346,15 +542,29 @@ impl TaskbarApp {
     fn draw(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let bar = ui.max_rect();
         let p = ui.painter().clone();
-        // One solid fill only. (A 14px white-alpha band plus a bright
-        // hairline used to sit across the top of the bar: the lined,
-        // double-paned look from the screenshots.)
-        p.rect_filled(bar, Rounding::ZERO, pal().panel);
-        p.hline(bar.x_range(), bar.top(), Stroke::new(1.0, pal().border));
+        let palette = pal();
         let center_y = bar.center().y;
 
+        let bar_rect = if self.prefs.smooth() {
+            let r = bar.shrink2(Vec2::new(12.0, 5.0));
+            // soft shadow
+            let shadow_rect1 = r.translate(Vec2::new(0.0, 2.0));
+            let shadow_rect2 = r.translate(Vec2::new(0.0, 4.0));
+            p.rect_filled(shadow_rect1, Rounding::same(18.0), Color32::from_black_alpha(20));
+            p.rect_filled(shadow_rect2, Rounding::same(18.0), Color32::from_black_alpha(10));
+            p.rect_filled(r, Rounding::same(16.0), palette.panel_acrylic);
+            p.rect_stroke(r, Rounding::same(16.0), Stroke::new(1.0, palette.border));
+            r
+        } else {
+            p.rect_filled(bar, Rounding::ZERO, palette.panel_acrylic);
+            p.hline(bar.x_range(), bar.top(), Stroke::new(1.0, palette.border));
+            bar
+        };
+
         // Group layout: [Start] [Search] [pinned apps].
-        let search_w = if bar.width() < 1100.0 {
+        let search_w = if !self.prefs.search_visible {
+            0.0
+        } else if bar.width() < 1100.0 {
             0.0
         } else if bar.width() < 1300.0 {
             140.0
@@ -660,7 +870,7 @@ impl TaskbarApp {
         }
         right = vol_rect.left() - 4.0;
 
-        // Wi-Fi button + connected SSID.
+        // Wi-Fi button + connected SSID / Tray Network.
         let wifi_label = if bar.width() >= 1280.0 {
             self.net
                 .connected_ssid
@@ -675,35 +885,46 @@ impl TaskbarApp {
             Rect::from_min_size(Pos2::new(right - wifi_w, center_y - 17.0), Vec2::new(wifi_w, 34.0));
         let wifi_resp = ui.interact(wifi_rect, egui::Id::new("tb-wifi"), egui::Sense::click());
         if wifi_resp.hovered() || apps::popup_pid("network").is_some() {
-            p.rect_filled(wifi_rect, Rounding::same(6.0), pal().elevated);
+            p.rect_filled(wifi_rect, Rounding::same(6.0), palette.elevated);
         }
-        draw_wifi_glyph(
-            &p,
-            Pos2::new(wifi_rect.left() + 18.0, wifi_rect.center().y + 2.0),
-            if self.net.connected_ssid.is_some() || self.net.connected_wired.is_some() {
-                self.prefs.accent
-            } else {
-                pal().text_dim
-            },
-        );
+        let has_wifi = self.net.connected_ssid.is_some();
+        let has_wired = self.net.connected_wired.is_some();
+        let net_color = if has_wifi || has_wired {
+            self.prefs.accent
+        } else {
+            palette.text_dim
+        };
+        let wifi_center = Pos2::new(wifi_rect.left() + 18.0, wifi_rect.center().y + 2.0);
+        if has_wired {
+            theme::draw_globe(&p, wifi_center, 7.0, net_color);
+        } else if has_wifi {
+            draw_wifi_glyph(&p, wifi_center, net_color);
+        } else {
+            theme::draw_globe(&p, wifi_center, 7.0, net_color);
+        }
         if let Some(label) = &wifi_label {
             p.text(
                 Pos2::new(wifi_rect.left() + 33.0, wifi_rect.center().y),
                 Align2::LEFT_CENTER,
                 label,
                 FontId::proportional(11.5),
-                pal().text,
+                palette.text,
             );
         }
         if wifi_resp.clicked() {
             apps::toggle_popup("network", &["--network"]);
         }
         if wifi_resp.hovered() {
-            wifi_resp.on_hover_text("Network & Wi-Fi");
+            let tip = if let Some(ssid) = &self.net.connected_ssid {
+                format!("Connected to {}\nNetwork & Wi-Fi", ssid)
+            } else if has_wired {
+                format!("Wired Ethernet Connected\nNetwork & Wi-Fi")
+            } else {
+                format!("Not connected — Network & Wi-Fi")
+            };
+            wifi_resp.on_hover_text(tip);
         }
-        // Right-click on empty taskbar (not an app icon, Start/Search or
-        // the tray) opens the taskbar options menu: Light/Dark theme,
-        // centred/left alignment, pin/unpin and taskbar settings.
+        // Right-click on empty taskbar opens taskbar options menu.
         let secondary = ctx.input(|i| {
             i.pointer
                 .button_pressed(egui::PointerButton::Secondary)
@@ -712,8 +933,7 @@ impl TaskbarApp {
         });
         if let Some(pos) = secondary {
             let in_group = pos.x >= group_x && pos.x <= x;
-            let in_tray = pos.x >= wifi_rect.left();
-            if bar.contains(pos) && !in_group && !in_tray {
+            if bar_rect.contains(pos) && !in_group {
                 apps::open_popup("windowmenu", &["--taskbarmenu"]);
             }
         }
@@ -723,8 +943,6 @@ impl TaskbarApp {
 
 impl eframe::App for TaskbarApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // The taskbar is a permanent shell window: never close it because a
-        // maximized/fullscreen app took focus or a close request arrived.
         if ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
@@ -741,16 +959,14 @@ impl eframe::App for TaskbarApp {
             .unwrap_or(0);
         if now != self.last_tick {
             self.last_tick = now;
-            // Heartbeat for the session watchdog: a hung taskbar stops
-            // touching this file and gets restarted (a zombie/hung panel
-            // used to look alive to the watchdog forever).
             let _ = fs::write(
                 format!("{}/infinity-panel.heartbeat", apps::runtime_dir()),
                 format!("{now}\n"),
             );
             self.prefs = system::load_prefs();
-            if self.prefs.light() != self.applied_light {
-                self.applied_light = self.prefs.light();
+            let cur_light = self.prefs.taskbar_light();
+            if cur_light != self.applied_light {
+                self.applied_light = cur_light;
                 theme::apply_mode(ctx, self.applied_light);
             }
             let (clock, date) = system::clock_strings(&self.prefs);
@@ -768,10 +984,9 @@ impl eframe::App for TaskbarApp {
         }
         self.tick();
         self.refresh_apps();
-        // Repaint once a second for the clock and to react to window changes.
         ctx.request_repaint_after(Duration::from_secs(1));
         egui::CentralPanel::default()
-            .frame(egui::Frame::none().fill(pal().panel))
+            .frame(egui::Frame::none().fill(Color32::TRANSPARENT))
             .show(ctx, |ui| {
                 self.draw(ui, ctx);
             });
@@ -836,7 +1051,7 @@ impl eframe::App for StartApp {
         };
 
         egui::CentralPanel::default()
-            .frame(popup_frame())
+            .frame(menu_popup_frame())
             .show(ctx, |ui| {
                 let search_resp = ui.add(
                     egui::TextEdit::singleline(&mut self.search)
@@ -878,13 +1093,8 @@ impl eframe::App for StartApp {
                                     if resp.hovered() {
                                         ui.painter().rect_filled(
                                             tile,
-                                            Rounding::same(9.0),
-                                            pal().elevated,
-                                        );
-                                        ui.painter().rect_stroke(
-                                            tile,
-                                            Rounding::same(9.0),
-                                            Stroke::new(1.0, pal().border_strong),
+                                            Rounding::same(10.0),
+                                            pal().menu_hover,
                                         );
                                     }
                                     let icon_rect = Rect::from_center_size(
@@ -909,14 +1119,8 @@ impl eframe::App for StartApp {
                                     let key = apps::app_slug(app.id).to_string();
                                     resp.context_menu(|ui| {
                                         let is_pinned = pinned.iter().any(|k| k == &key);
-                                        if ui
-                                            .button(if is_pinned {
-                                                "Unpin from taskbar"
-                                            } else {
-                                                "Pin to taskbar"
-                                            })
-                                            .clicked()
-                                        {
+                                        let label = if is_pinned { "Unpin from taskbar" } else { "Pin to taskbar" };
+                                        if menu_row(ui, label, MenuIcon::Unpin, Some(is_pinned), None, accent) {
                                             pin_toggle = Some(key.clone());
                                             ui.close_menu();
                                         }
@@ -963,13 +1167,8 @@ impl eframe::App for StartApp {
                                     if resp.hovered() {
                                         ui.painter().rect_filled(
                                             tile,
-                                            Rounding::same(9.0),
-                                            pal().elevated,
-                                        );
-                                        ui.painter().rect_stroke(
-                                            tile,
-                                            Rounding::same(9.0),
-                                            Stroke::new(1.0, pal().border_strong),
+                                            Rounding::same(10.0),
+                                            pal().menu_hover,
                                         );
                                     }
                                     let icon_rect = Rect::from_center_size(
@@ -1009,14 +1208,8 @@ impl eframe::App for StartApp {
                                     let key = format!("desktop:{}", app.id);
                                     resp.context_menu(|ui| {
                                         let is_pinned = pinned.iter().any(|k| k == &key);
-                                        if ui
-                                            .button(if is_pinned {
-                                                "Unpin from taskbar"
-                                            } else {
-                                                "Pin to taskbar"
-                                            })
-                                            .clicked()
-                                        {
+                                        let label = if is_pinned { "Unpin from taskbar" } else { "Pin to taskbar" };
+                                        if menu_row(ui, label, MenuIcon::Unpin, Some(is_pinned), None, accent) {
                                             pin_toggle = Some(key.clone());
                                             ui.close_menu();
                                         }
@@ -1054,36 +1247,35 @@ impl eframe::App for StartApp {
                 ui.separator();
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    if ui
-                        .add(
-                            egui::Button::new(RichText::new("⏻  Power off").size(12.5))
-                                .fill(pal().elevated),
-                        )
-                        .clicked()
-                    {
-                        do_power_off = true;
+                    let btn_size = Vec2::new(86.0, 28.0);
+                    
+                    let (r1, resp1) = ui.allocate_exact_size(btn_size, egui::Sense::click());
+                    if resp1.hovered() {
+                        ui.painter().rect_filled(r1, Rounding::same(8.0), pal().menu_hover);
                     }
-                    if ui
-                        .add(
-                            egui::Button::new(RichText::new("↻  Restart").size(12.5))
-                                .fill(pal().elevated),
-                        )
-                        .clicked()
-                    {
-                        do_restart = true;
+                    draw_menu_icon(ui.painter(), Pos2::new(r1.left() + 14.0, r1.center().y), MenuIcon::Power, pal().text, accent);
+                    ui.painter().text(Pos2::new(r1.left() + 28.0, r1.center().y), Align2::LEFT_CENTER, "Power off", FontId::proportional(12.5), pal().text);
+                    if resp1.clicked() { do_power_off = true; }
+
+                    let (r2, resp2) = ui.allocate_exact_size(btn_size, egui::Sense::click());
+                    if resp2.hovered() {
+                        ui.painter().rect_filled(r2, Rounding::same(8.0), pal().menu_hover);
                     }
-                    if ui
-                        .add(
-                            egui::Button::new(RichText::new("Lock").size(12.5))
-                                .fill(pal().elevated),
-                        )
-                        .clicked()
-                    {
-                        do_lock = true;
+                    draw_menu_icon(ui.painter(), Pos2::new(r2.left() + 14.0, r2.center().y), MenuIcon::Restart, pal().text, accent);
+                    ui.painter().text(Pos2::new(r2.left() + 28.0, r2.center().y), Align2::LEFT_CENTER, "Restart", FontId::proportional(12.5), pal().text);
+                    if resp2.clicked() { do_restart = true; }
+
+                    let (r3, resp3) = ui.allocate_exact_size(btn_size, egui::Sense::click());
+                    if resp3.hovered() {
+                        ui.painter().rect_filled(r3, Rounding::same(8.0), pal().menu_hover);
                     }
+                    draw_menu_icon(ui.painter(), Pos2::new(r3.left() + 14.0, r3.center().y), MenuIcon::Lock, pal().text, accent);
+                    ui.painter().text(Pos2::new(r3.left() + 28.0, r3.center().y), Align2::LEFT_CENTER, "Lock", FontId::proportional(12.5), pal().text);
+                    if resp3.clicked() { do_lock = true; }
+
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(
-                            RichText::new("∞ Infinity OS 1.0 Beta")
+                            RichText::new("Infinity OS 1.0 Beta")
                                 .color(accent)
                                 .size(11.0),
                         );
@@ -1136,6 +1328,8 @@ struct QuickApp {
     net_last_scan: Option<Instant>,
     net_message: Option<String>,
     net_busy: bool,
+    bluetooth: Option<bool>,
+    muted: Option<bool>,
     clock: String,
     date: String,
     battery: Option<u32>,
@@ -1159,6 +1353,8 @@ impl QuickApp {
             net_last_scan: Some(Instant::now()),
             net_message: None,
             net_busy: false,
+            bluetooth: apps::bluetooth_enabled(),
+            muted: apps::volume_muted(),
             clock,
             date,
             battery: battery.as_ref().and_then(|b| b.percent),
@@ -1220,6 +1416,8 @@ impl eframe::App for QuickApp {
         if now != self.last_tick {
             self.last_tick = now;
             self.prefs = system::load_prefs();
+            self.bluetooth = apps::bluetooth_enabled();
+            self.muted = apps::volume_muted();
             let (clock, date) = system::clock_strings(&self.prefs);
             self.clock = clock;
             self.date = date;
@@ -1238,7 +1436,11 @@ impl eframe::App for QuickApp {
         ctx.request_repaint_after(Duration::from_millis(300));
 
         let mut open_network = false;
-        let mut enable_wifi = false;
+        let mut toggle_wifi: Option<bool> = None;
+        let mut toggle_bt: Option<bool> = None;
+        let mut toggle_mute: Option<bool> = None;
+        let mut toggle_theme: Option<bool> = None;
+        let mut toggle_smooth: Option<bool> = None;
         let mut open_settings = false;
         let mut open_task_manager = false;
         let mut take_screenshot = false;
@@ -1261,12 +1463,12 @@ impl eframe::App for QuickApp {
         let battery_detail = self.battery_detail.clone();
 
         egui::CentralPanel::default()
-            .frame(popup_frame())
+            .frame(menu_popup_frame())
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Quick settings").size(15.0).strong());
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button("✕").clicked() {
+                        if icon_close_button(ui) {
                             close_self(ctx);
                         }
                     });
@@ -1290,33 +1492,48 @@ impl eframe::App for QuickApp {
                 } else {
                     "Not connected".to_string()
                 };
-                if ui
-                    .add_sized(
-                        [ui.available_width(), 44.0],
-                        egui::Button::new(RichText::new(format!("  Wi-Fi  ·  {wifi_status}")).size(12.5))
-                            .fill(pal().elevated)
-                            .rounding(Rounding::same(8.0)),
-                    )
-                    .clicked()
-                {
-                    open_network = true;
-                }
-                if snapshot.available && snapshot.has_wifi && !snapshot.wifi_enabled {
-                    if ui
-                        .add_enabled(
-                            !busy,
-                            egui::Button::new(RichText::new("Turn Wi-Fi on").strong())
-                                .fill(theme::ACCENT_BLUE),
-                        )
-                        .clicked()
-                    {
-                        enable_wifi = true;
+
+                let wifi_icon = if snapshot.connected_ssid.is_some() || snapshot.connected_wired.is_some() {
+                    MenuIcon::Wifi
+                } else {
+                    MenuIcon::Globe
+                };
+
+                let wifi_label = format!("Wi-Fi · {wifi_status}");
+                if menu_row(ui, &wifi_label, wifi_icon, None, Some(snapshot.wifi_enabled), accent) {
+                    if !busy {
+                        toggle_wifi = Some(!snapshot.wifi_enabled);
                     }
                 }
+
+                if let Some(bt) = self.bluetooth {
+                    if menu_row(ui, "Bluetooth", MenuIcon::None, None, Some(bt), accent) {
+                        toggle_bt = Some(!bt);
+                    }
+                }
+
+                if let Some(muted) = self.muted {
+                    let mute_label = if muted { "Unmute sound" } else { "Mute sound" };
+                    if menu_row(ui, mute_label, MenuIcon::None, None, Some(!muted), accent) {
+                        toggle_mute = Some(!muted);
+                    }
+                }
+
+                if menu_row(ui, "Dark theme", MenuIcon::Moon, None, Some(!self.prefs.light()), accent) {
+                    toggle_theme = Some(!self.prefs.light());
+                }
+
+                if menu_row(ui, "Smooth taskbar", MenuIcon::Smooth, None, Some(self.prefs.smooth()), accent) {
+                    toggle_smooth = Some(!self.prefs.smooth());
+                }
+
                 if let Some(msg) = &message {
+                    ui.add_space(4.0);
                     ui.label(RichText::new(msg).size(11.5).color(pal().text_dim));
                 }
                 ui.add_space(8.0);
+                theme::menu_separator(ui, &pal());
+                ui.add_space(6.0);
 
                 ui.label(RichText::new("Power").size(11.0).color(pal().text_dim).strong());
                 ui.label(RichText::new(&battery_text).size(13.0));
@@ -1335,6 +1552,8 @@ impl eframe::App for QuickApp {
                     });
                 });
                 ui.add_space(8.0);
+                theme::menu_separator(ui, &pal());
+                ui.add_space(6.0);
 
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Notifications").size(11.0).color(pal().text_dim).strong());
@@ -1366,7 +1585,7 @@ impl eframe::App for QuickApp {
                     }
                 }
                 ui.add_space(8.0);
-                ui.separator();
+                theme::menu_separator(ui, &pal());
                 ui.add_space(6.0);
 
                 ui.horizontal_wrapped(|ui| {
@@ -1384,34 +1603,37 @@ impl eframe::App for QuickApp {
                     }
                 });
                 ui.add_space(8.0);
+                theme::menu_separator(ui, &pal());
+                ui.add_space(6.0);
+
                 ui.horizontal(|ui| {
-                    if ui
-                        .add(
-                            egui::Button::new(RichText::new("⏻  Power off").size(12.0))
-                                .fill(pal().elevated),
-                        )
-                        .clicked()
-                    {
+                    let power_btn = egui::Button::new(RichText::new("").size(1.0))
+                        .fill(pal().elevated)
+                        .min_size(egui::vec2(28.0, 28.0));
+                    let power_resp = ui.add(power_btn);
+                    if power_resp.clicked() {
                         do_power_off = true;
                     }
-                    if ui
-                        .add(
-                            egui::Button::new(RichText::new("↻  Restart").size(12.0))
-                                .fill(pal().elevated),
-                        )
-                        .clicked()
-                    {
+                    draw_menu_icon(ui.painter(), power_resp.rect.center(), MenuIcon::Power, pal().text, accent);
+
+                    let restart_btn = egui::Button::new(RichText::new("").size(1.0))
+                        .fill(pal().elevated)
+                        .min_size(egui::vec2(28.0, 28.0));
+                    let restart_resp = ui.add(restart_btn);
+                    if restart_resp.clicked() {
                         do_restart = true;
                     }
-                    if ui
-                        .add(
-                            egui::Button::new(RichText::new("Lock").size(12.0))
-                                .fill(pal().elevated),
-                        )
-                        .clicked()
-                    {
+                    draw_menu_icon(ui.painter(), restart_resp.rect.center(), MenuIcon::Restart, pal().text, accent);
+
+                    let lock_btn = egui::Button::new(RichText::new("").size(1.0))
+                        .fill(pal().elevated)
+                        .min_size(egui::vec2(28.0, 28.0));
+                    let lock_resp = ui.add(lock_btn);
+                    if lock_resp.clicked() {
                         do_lock = true;
                     }
+                    draw_menu_icon(ui.painter(), lock_resp.rect.center(), MenuIcon::Lock, pal().text, accent);
+
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(RichText::new("Infinity OS").color(accent).size(11.0));
                     });
@@ -1427,16 +1649,43 @@ impl eframe::App for QuickApp {
             apps::open_popup("network", &["--network"]);
             close_self(ctx);
         }
-        if enable_wifi {
+        if let Some(target) = toggle_wifi {
             if self.net_action_rx.is_none() {
                 self.net_busy = true;
-                self.net_message = Some("Turning Wi-Fi on…".to_string());
+                self.net_message = Some(if target { "Turning Wi-Fi on…".to_string() } else { "Turning Wi-Fi off…".to_string() });
                 let (tx, rx) = std::sync::mpsc::channel();
                 std::thread::spawn(move || {
-                    let _ = tx.send(network::enable_wifi());
+                    let _ = tx.send(network::set_wifi_enabled(target));
                 });
                 self.net_action_rx = Some(rx);
             }
+        }
+        if let Some(target) = toggle_bt {
+            self.bluetooth = Some(target);
+            std::thread::spawn(move || {
+                apps::set_bluetooth(target);
+            });
+        }
+        if let Some(target) = toggle_mute {
+            self.muted = Some(target);
+            std::thread::spawn(move || {
+                apps::set_volume_muted(target);
+            });
+        }
+        if let Some(dark) = toggle_theme {
+            let mode = if dark { "dark" } else { "light" };
+            system::set_setting("theme_mode", mode);
+            if let Ok(mut r) = std::process::Command::new("gsettings")
+                .args(["set", "org.gnome.desktop.interface", "color-scheme", if dark { "prefer-dark" } else { "default" }])
+                .spawn()
+            {
+                let _ = r.wait();
+            }
+            self.prefs = system::load_prefs();
+        }
+        if let Some(smooth) = toggle_smooth {
+            system::set_setting("taskbar_style", if smooth { "smooth" } else { "classic" });
+            self.prefs = system::load_prefs();
         }
         if open_settings {
             launch_external(AppId::Settings);
@@ -1569,16 +1818,25 @@ impl eframe::App for NetworkApp {
         let mut password = self.net_password.clone();
 
         egui::CentralPanel::default()
-            .frame(popup_frame())
+            .frame(menu_popup_frame())
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
+                    let header_icon = if snapshot.connected_ssid.is_some() || snapshot.connected_wired.is_some() {
+                        MenuIcon::Wifi
+                    } else {
+                        MenuIcon::Globe
+                    };
+                    draw_menu_icon(ui.painter(), ui.cursor().min + Vec2::new(8.0, 10.0), header_icon, pal().text, accent);
+                    ui.add_space(20.0);
                     ui.label(RichText::new("Network & Wi-Fi").size(15.0).strong());
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button("✕").clicked() {
+                        if icon_close_button(ui) {
                             close = true;
                         }
                     });
                 });
+                ui.add_space(4.0);
+                theme::menu_separator(ui, &pal());
                 ui.add_space(4.0);
                 egui::ScrollArea::vertical()
                     .id_salt("network-scroll")
@@ -1615,18 +1873,13 @@ impl eframe::App for NetworkApp {
                             .size(11.0),
                     );
                 }
-                if snapshot.available && snapshot.has_wifi && !snapshot.wifi_enabled {
-                    ui.add_space(4.0);
-                    if ui
-                        .add_enabled(
-                            !busy,
-                            egui::Button::new(RichText::new("Turn Wi-Fi on").strong())
-                                .fill(theme::ACCENT_BLUE),
-                        )
-                        .clicked()
-                    {
+                if snapshot.available && snapshot.has_wifi {
+                    ui.add_space(2.0);
+                    let wifi_label = if snapshot.wifi_enabled { "Wi-Fi Enabled" } else { "Wi-Fi Disabled" };
+                    if menu_row(ui, wifi_label, MenuIcon::Wifi, None, Some(snapshot.wifi_enabled), accent) {
                         enable_wifi = true;
                     }
+                    theme::menu_separator(ui, &pal());
                 }
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
@@ -1711,13 +1964,10 @@ impl eframe::App for NetworkApp {
                                 pal().text,
                             );
                             if net.secured() {
-                                ui.painter().text(
-                                    Pos2::new(row.right() - 12.0, row.center().y),
-                                    Align2::RIGHT_CENTER,
-                                    "🔒",
-                                    FontId::proportional(11.0),
-                                    pal().text_dim,
-                                );
+                                theme::draw_lock(ui.painter(), Pos2::new(row.right() - 14.0, row.center().y), pal().text_dim);
+                            }
+                            if snapshot.connected_ssid.as_deref() == Some(net.ssid.as_str()) {
+                                theme::draw_check(ui.painter(), Pos2::new(row.right() - (if net.secured() { 32.0 } else { 14.0 }), row.center().y), accent);
                             }
                             if resp.clicked() {
                                 select = Some(net.clone());
@@ -1786,10 +2036,11 @@ impl eframe::App for NetworkApp {
         if enable_wifi {
             if self.net_action_rx.is_none() {
                 self.net_busy = true;
-                self.net_message = Some("Turning Wi-Fi on…".to_string());
+                let target_state = !snapshot.wifi_enabled;
+                self.net_message = Some(if target_state { "Turning Wi-Fi on…" } else { "Turning Wi-Fi off…" }.to_string());
                 let (tx, rx) = std::sync::mpsc::channel();
                 std::thread::spawn(move || {
-                    let _ = tx.send(network::enable_wifi());
+                    let _ = tx.send(network::set_wifi_enabled(target_state));
                 });
                 self.net_action_rx = Some(rx);
             }
@@ -1939,7 +2190,7 @@ impl eframe::App for WindowMenuApp {
                 .unwrap_or_default()
         };
         egui::CentralPanel::default()
-            .frame(popup_frame())
+            .frame(menu_popup_frame())
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical()
                     .id_salt("windowmenu-scroll")
@@ -1955,15 +2206,7 @@ impl eframe::App for WindowMenuApp {
                             );
                             ui.add_space(2.0);
                         }
-                        let item = |ui: &mut egui::Ui, label: &str| -> bool {
-                            ui.add_sized(
-                                [ui.available_width(), 28.0],
-                                egui::Button::new(RichText::new(label).size(12.5))
-                                    .fill(Color32::TRANSPARENT)
-                                    .rounding(Rounding::same(6.0)),
-                            )
-                            .clicked()
-                        };
+                        let p = pal();
                         if app_menu {
                             if group.is_empty() {
                                 ui.label(
@@ -1977,14 +2220,14 @@ impl eframe::App for WindowMenuApp {
                                     .find(|w| !w.activated || w.minimized)
                                     .unwrap_or(&group[0])
                                     .id;
-                                let switch_label = if group.len() > 1 {
-                                    "Switch to next window"
+                                let (switch_label, switch_icon) = if group.len() > 1 {
+                                    ("Switch to next window", MenuIcon::Switch)
                                 } else if group[0].minimized {
-                                    "Restore window"
+                                    ("Restore window", MenuIcon::Restore)
                                 } else {
-                                    "Switch to window"
+                                    ("Switch to window", MenuIcon::Switch)
                                 };
-                                if item(ui, switch_label) {
+                                if menu_row(ui, switch_label, switch_icon, None, None, accent) {
                                     let minimized =
                                         group.iter().any(|w| w.id == next && w.minimized);
                                     cmd = Some((
@@ -1996,15 +2239,15 @@ impl eframe::App for WindowMenuApp {
                                         Some(next),
                                     ));
                                 }
-                                if item(ui, "Minimize") {
+                                if menu_row(ui, "Minimize", MenuIcon::Minimize, None, None, accent) {
                                     cmd = Some((WindowCmd::Minimize, None));
                                 }
-                                let max_label = if group.iter().all(|w| w.maximized) {
-                                    "Restore size"
+                                let (max_label, max_icon) = if group.iter().all(|w| w.maximized) {
+                                    ("Restore size", MenuIcon::Restore)
                                 } else {
-                                    "Maximize"
+                                    ("Maximize", MenuIcon::Maximize)
                                 };
-                                if item(ui, max_label) {
+                                if menu_row(ui, max_label, max_icon, None, None, accent) {
                                     cmd = Some((
                                         if group.iter().all(|w| w.maximized) {
                                             WindowCmd::Unmaximize
@@ -2014,15 +2257,17 @@ impl eframe::App for WindowMenuApp {
                                         None,
                                     ));
                                 }
-                                if item(ui, "Close") {
+                                if menu_row(ui, "Close", MenuIcon::Close, None, None, accent) {
                                     cmd = Some((WindowCmd::Close, None));
                                 }
                             }
                         } else if let Some(win) = &self.found {
-                            if item(
-                                ui,
-                                if win.minimized { "Restore window" } else { "Switch to window" },
-                            ) {
+                            let (win_label, win_icon) = if win.minimized {
+                                ("Restore window", MenuIcon::Restore)
+                            } else {
+                                ("Switch to window", MenuIcon::Switch)
+                            };
+                            if menu_row(ui, win_label, win_icon, None, None, accent) {
                                 cmd = Some((
                                     if win.minimized {
                                         WindowCmd::Unminimize
@@ -2032,13 +2277,15 @@ impl eframe::App for WindowMenuApp {
                                     Some(win.id),
                                 ));
                             }
-                            if item(ui, "Minimize") {
+                            if menu_row(ui, "Minimize", MenuIcon::Minimize, None, None, accent) {
                                 cmd = Some((WindowCmd::Minimize, Some(win.id)));
                             }
-                            if item(
-                                ui,
-                                if win.maximized { "Restore size" } else { "Maximize" },
-                            ) {
+                            let (win_max_lbl, win_max_ic) = if win.maximized {
+                                ("Restore size", MenuIcon::Restore)
+                            } else {
+                                ("Maximize", MenuIcon::Maximize)
+                            };
+                            if menu_row(ui, win_max_lbl, win_max_ic, None, None, accent) {
                                 cmd = Some((
                                     if win.maximized {
                                         WindowCmd::Unmaximize
@@ -2048,22 +2295,20 @@ impl eframe::App for WindowMenuApp {
                                     Some(win.id),
                                 ));
                             }
-                            if item(ui, "Close") {
+                            if menu_row(ui, "Close", MenuIcon::Close, None, None, accent) {
                                 cmd = Some((WindowCmd::Close, Some(win.id)));
                             }
                         } else {
-                            ui.label(RichText::new("…").color(pal().text_dim));
+                            ui.label(RichText::new("…").color(p.text_dim));
                         }
                         if pinnable {
-                            ui.separator();
-                            if item(
-                                ui,
-                                if pinned {
-                                    "Unpin from taskbar"
-                                } else {
-                                    "Pin to taskbar"
-                                },
-                            ) {
+                            theme::menu_separator(ui, &p);
+                            let pin_label = if pinned {
+                                "Unpin from taskbar"
+                            } else {
+                                "Pin to taskbar"
+                            };
+                            if menu_row(ui, pin_label, MenuIcon::Pin, Some(pinned), None, accent) {
                                 toggle_pin = true;
                             }
                         }
@@ -2103,6 +2348,7 @@ impl eframe::App for WindowMenuApp {
 
 struct TaskbarMenuApp {
     prefs: DesktopPrefs,
+    list: Option<WindowList>,
     close: PopupClose,
 }
 
@@ -2113,85 +2359,113 @@ impl eframe::App for TaskbarMenuApp {
             return;
         }
         ctx.request_repaint_after(Duration::from_millis(200));
+        self.prefs = system::load_prefs();
+        let pal = pal();
         let light = self.prefs.light();
         let left = self.prefs.taskbar_align == "left";
+        let smooth = self.prefs.smooth();
+        let search = self.prefs.search_visible;
         let pinned = apps::load_pin_keys();
         let mut action: Option<String> = None;
+
         egui::CentralPanel::default()
-            .frame(popup_frame())
+            .frame(menu_popup_frame())
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical()
                     .id_salt("taskbarmenu-scroll")
                     .auto_shrink([false, false])
                     .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
                     .show(ui, |ui| {
-                        ui.label(
-                            RichText::new("Taskbar")
-                                .size(11.0)
-                                .color(self.prefs.accent)
-                                .strong(),
-                        );
+                        if menu_row(ui, "Task Manager", MenuIcon::TaskManager, None, None, self.prefs.accent) {
+                            action = Some("taskmanager".into());
+                        }
+                        if menu_row(ui, "Taskbar settings", MenuIcon::Settings, None, None, self.prefs.accent) {
+                            action = Some("settings".into());
+                        }
+                        theme::menu_separator(ui, &pal);
+
+                        if menu_row(ui, "Search", MenuIcon::Search, None, Some(search), self.prefs.accent) {
+                            action = Some(if search { "search_off" } else { "search_on" }.into());
+                        }
+                        if menu_row(ui, "Centered alignment", MenuIcon::AlignCenter, Some(!left), None, self.prefs.accent) {
+                            action = Some("center".into());
+                        }
+                        if menu_row(ui, "Left alignment", MenuIcon::AlignLeft, Some(left), None, self.prefs.accent) {
+                            action = Some("left".into());
+                        }
+                        theme::menu_separator(ui, &pal);
+
+                        if menu_row(ui, "Light theme", MenuIcon::Sun, Some(light), None, self.prefs.accent) {
+                            action = Some("light".into());
+                        }
+                        if menu_row(ui, "Dark theme", MenuIcon::Moon, Some(!light), None, self.prefs.accent) {
+                            action = Some("dark".into());
+                        }
+                        if menu_row(ui, "Classic taskbar", MenuIcon::Classic, Some(!smooth), None, self.prefs.accent) {
+                            action = Some("classic".into());
+                        }
+                        if menu_row(ui, "Smooth taskbar", MenuIcon::Smooth, Some(smooth), None, self.prefs.accent) {
+                            action = Some("smooth".into());
+                        }
+                        theme::menu_separator(ui, &pal);
+
+                        if menu_row(ui, "Show desktop", MenuIcon::Desktop, None, None, self.prefs.accent) {
+                            action = Some("desktop".into());
+                        }
+                        theme::menu_separator(ui, &pal);
+
+                        ui.add(egui::Label::new(RichText::new("Pin / unpin apps").size(11.0).color(pal.text_dim)));
                         ui.add_space(2.0);
-                        let mut item = |ui: &mut egui::Ui, label: String, key: &str| {
-                            if ui
-                                .add_sized(
-                                    [ui.available_width(), 28.0],
-                                    egui::Button::new(RichText::new(label).size(12.5))
-                                        .fill(Color32::TRANSPARENT)
-                                        .rounding(Rounding::same(6.0)),
-                                )
-                                .clicked()
-                            {
-                                action = Some(key.to_string());
-                            }
-                        };
-                        let mark = |on: bool| if on { "✓ " } else { "    " };
-                        item(ui, format!("{}Light theme", mark(light)), "light");
-                        item(ui, format!("{}Dark theme", mark(!light)), "dark");
-                        ui.separator();
-                        item(ui, format!("{}Centered alignment", mark(!left)), "center");
-                        item(ui, format!("{}Left alignment", mark(left)), "left");
-                        ui.separator();
-                        ui.label(
-                            RichText::new("Pin / unpin apps")
-                                .size(11.0)
-                                .color(pal().text_dim),
-                        );
+
                         for app in APPS {
                             let slug = apps::app_slug(app.id);
                             let is_pinned = pinned.iter().any(|k| k == slug);
-                            item(
-                                ui,
-                                format!("{}{}", mark(is_pinned), app.name),
-                                &format!("pin:{slug}"),
-                            );
+                            if menu_row(ui, app.name, if is_pinned { MenuIcon::Unpin } else { MenuIcon::Pin }, Some(is_pinned), None, self.prefs.accent) {
+                                action = Some(format!("pin:{slug}"));
+                            }
                         }
-                        ui.separator();
-                        item(ui, "Taskbar settings…".to_string(), "settings");
                     });
             });
+
         if let Some(action) = action {
             match action.as_str() {
-                "light" | "dark" => {
-                    let mode = action.as_str();
-                    system::set_setting("theme_mode", mode);
-                    // Keep libadwaita apps (GNOME Software, Task Manager)
-                    // in step right away; Settings does the full sync.
-                    let scheme = if mode == "light" { "default" } else { "prefer-dark" };
-                    match Command::new("gsettings")
-                        .args(["set", "org.gnome.desktop.interface", "color-scheme", scheme])
-                        .status()
-                    {
-                        Ok(st) if st.success() => {}
-                        Ok(st) => eprintln!("infinity-panel: gsettings color-scheme failed: {st}"),
-                        Err(e) => eprintln!("infinity-panel: cannot run gsettings: {e}"),
-                    }
-                }
-                "center" | "left" => {
-                    system::set_setting("taskbar_align", &action);
+                "taskmanager" => {
+                    apps::launch_external(AppId::Monitor);
                 }
                 "settings" => {
                     apps::launch_settings_page("--personalization");
+                }
+                "search_on" => {
+                    system::set_setting("search_visible", "true");
+                }
+                "search_off" => {
+                    system::set_setting("search_visible", "false");
+                }
+                "center" => {
+                    system::set_setting("taskbar_align", "center");
+                }
+                "left" => {
+                    system::set_setting("taskbar_align", "left");
+                }
+                "light" | "dark" => {
+                    let mode = action.as_str();
+                    system::set_setting("theme_mode", mode);
+                    let scheme = if mode == "light" { "default" } else { "prefer-dark" };
+                    let _ = Command::new("gsettings").args(["set", "org.gnome.desktop.interface", "color-scheme", scheme]).status();
+                }
+                "classic" => {
+                    system::set_setting("taskbar_style", "classic");
+                }
+                "smooth" => {
+                    system::set_setting("taskbar_style", "smooth");
+                }
+                "desktop" => {
+                    if let Some(list) = &self.list {
+                        let ids: Vec<u64> = list.list.lock().map(|g| g.iter().map(|w| w.id).collect()).unwrap_or_default();
+                        for id in ids {
+                            list.send(id, WindowCmd::Minimize);
+                        }
+                    }
                 }
                 other => {
                     if let Some(slug) = other.strip_prefix("pin:") {
@@ -2266,12 +2540,12 @@ impl eframe::App for WindowPickApp {
         let accent = self.prefs.accent;
         let title = self.title.clone();
         egui::CentralPanel::default()
-            .frame(popup_frame())
+            .frame(menu_popup_frame())
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(&title).size(15.0).strong());
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button("✕").clicked() {
+                        if icon_close_button(ui) {
                             close_popup = true;
                         }
                     });
@@ -2341,22 +2615,22 @@ impl eframe::App for WindowPickApp {
                                             ));
                                         }
                                         btn.context_menu(|ui| {
-                                            if ui.button("Switch to window").clicked() {
+                                            if menu_row(ui, "Switch to window", MenuIcon::Switch, None, None, accent) {
                                                 cmd = Some((w.id, WindowCmd::Activate));
                                                 ui.close_menu();
                                             }
-                                            if ui.button("Minimize").clicked() {
+                                            if menu_row(ui, "Minimize", MenuIcon::Minimize, None, None, accent) {
                                                 cmd = Some((w.id, WindowCmd::Minimize));
                                                 ui.close_menu();
                                             }
-                                            if ui
-                                                .button(if w.maximized {
-                                                    "Restore size"
-                                                } else {
-                                                    "Maximize"
-                                                })
-                                                .clicked()
-                                            {
+                                            if menu_row(
+                                                ui,
+                                                if w.maximized { "Restore size" } else { "Maximize" },
+                                                if w.maximized { MenuIcon::Restore } else { MenuIcon::Maximize },
+                                                None,
+                                                None,
+                                                accent,
+                                            ) {
                                                 cmd = Some((
                                                     w.id,
                                                     if w.maximized {
@@ -2367,12 +2641,13 @@ impl eframe::App for WindowPickApp {
                                                 ));
                                                 ui.close_menu();
                                             }
-                                            if ui.button("Close").clicked() {
+                                            theme::menu_separator(ui, &pal());
+                                            if menu_row(ui, "Close", MenuIcon::Close, None, None, accent) {
                                                 cmd = Some((w.id, WindowCmd::Close));
                                                 ui.close_menu();
                                             }
                                         });
-                                        if ui.small_button("✕").on_hover_text("Close window").clicked() {
+                                        if icon_close_button(ui) {
                                             cmd = Some((w.id, WindowCmd::Close));
                                         }
                                     });
@@ -2417,12 +2692,7 @@ impl eframe::App for ToastApp {
         }
         ctx.request_repaint_after(Duration::from_millis(120));
         egui::CentralPanel::default()
-            .frame(
-                egui::Frame::none()
-                    .fill(pal().elevated)
-                    .inner_margin(Margin::symmetric(14.0, 8.0))
-                    .stroke(Stroke::new(1.0, self.accent)),
-            )
+            .frame(egui::Frame::none().fill(pal().acrylic).rounding(Rounding::same(10.0)).stroke(Stroke::new(1.0, pal().border_strong)))
             .show(ctx, |ui| {
                 ui.centered_and_justified(|ui| {
                     ui.label(RichText::new(&self.msg).size(12.5).color(pal().text));
@@ -2749,12 +3019,12 @@ impl eframe::App for DrivesApp {
         let mut close = false;
 
         egui::CentralPanel::default()
-            .frame(popup_frame())
+            .frame(menu_popup_frame())
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("This PC").size(16.0).strong());
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button("✕").clicked() {
+                        if icon_close_button(ui) {
                             close = true;
                         }
                     });
@@ -2925,6 +3195,7 @@ fn main() -> eframe::Result<()> {
     let mode = args.first().map(String::as_str).unwrap_or("");
     match mode {
         "" => {
+            mark_taskbar();
             let res = run_window(
                 "Infinity Taskbar",
                 "infinity-taskbar",
@@ -2970,20 +3241,19 @@ fn main() -> eframe::Result<()> {
             run_window(
                 "Window",
                 "infinity-windowmenu",
-                [232.0, 236.0],
+                [288.0, 520.0],
                 Some("windowmenu"),
                 move |cc| WindowMenuApp::new(cc, app_id, title, pin_key, app_name),
             )
         }
-        // Right-click on empty taskbar: theme/alignment/pin options. Shares
-        // the windowmenu window rule and pid file.
         "--taskbarmenu" => run_window(
             "Taskbar",
             "infinity-windowmenu",
-            [232.0, 236.0],
+            [288.0, 520.0],
             Some("windowmenu"),
             |_cc| TaskbarMenuApp {
                 prefs: system::load_prefs(),
+                list: WindowList::start(),
                 close: PopupClose::new(),
             },
         ),

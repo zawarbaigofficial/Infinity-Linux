@@ -1,0 +1,39 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# initramfs-tools hook for Infinity OS splash screen
+
+PREREQ=""
+
+prereqs() {
+  echo "$PREREQ"
+}
+
+case $1 in
+  prereqs)
+    prereqs
+    exit 0
+    ;;
+esac
+
+if [ -f /usr/share/initramfs-tools/hook-functions ]; then
+  . /usr/share/initramfs-tools/hook-functions
+else
+  exit 0
+fi
+
+# Copy infinity-splash executable directly
+mkdir -p "${DESTDIR}/bin"
+if [ -f /usr/bin/infinity-splash ]; then
+  cp /usr/bin/infinity-splash "${DESTDIR}/bin/infinity-splash"
+  chmod 0755 "${DESTDIR}/bin/infinity-splash"
+fi
+
+# Best-effort copy helper binaries required by infinity-splash
+for tool in stty dd tail dmesg tr; do
+  cmd_path="$(command -v "$tool" 2>/dev/null || true)"
+  if [ -n "$cmd_path" ] && [ -x "$cmd_path" ]; then
+    copy_exec "$cmd_path" || true
+  fi
+done
+
+exit 0
