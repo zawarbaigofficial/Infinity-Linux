@@ -115,6 +115,15 @@ Rules:
 
 ## Work log
 
+### 2026-12-27 — Shining-blue File Manager icon end-to-end
+- **Agent:** OSBuilder (free model glm-5.3-flash-free via NaraRouter designed/wrote; OSBuilder reviewed/applied/tested)
+- **Commit:** uncommitted; follow-up push after CI run 60
+- **Changed:** File Manager icon is now the shining-blue frosted-glass folder (vivid azure/cobalt gradients, gloss shine sweep, cyan rim) in infinity-file-manager.svg (same folder paths, viewBox 217 210 600 600); window icon falls back to the hicolor icon name in the ISO layout; build-live-iso.sh rasterizes the SVG to 512/256 hicolor PNGs with rsvg-convert so the PNG-only shell (desktop/taskbar/Start) shows it; CI installs librsvg2-bin
+- **Files:** build-live-iso.sh, .github/workflows/build-live-iso.yml, WORKING.md (and in the File Manager repo: infinity-file-manager.svg, rs/src/win.rs)
+- **Checked:** SVG XML-valid; folder path data unchanged; test-rendered to PNG and visually verified shining blue; shell syntax check; win.rs parse-checked with rustfmt; gtk 0.18 set_icon_name/set_icon_from_file signatures verified in registry source (cargo check blocked in VM by missing gdk-pixbuf-2.0 pkg-config / GTK dev libs, pre-existing environment gap)
+- **Not checked:** live ISO/taskbar rendering; GTK SVG pixbuf loader in rootfs; bundled fallback assets/files.png still old artwork (binary, not snapshot-pushable)
+- **Next:** push after CI run 60, verify on next ISO
+
 ### 2026-12-27 — infinity-lock login/lock screen enhancement
 - **Agent:** OSBuilder via Baig free models only (Gemini 3.5 Flash; NaraRouter mistral-medium-free small fix)
 - **Commit:** `pending`

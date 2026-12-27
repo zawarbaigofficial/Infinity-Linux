@@ -1145,6 +1145,32 @@ EOF
       install -Dm0644 "${fm}/icon.png" \
         "${ROOTFS}/usr/share/icons/hicolor/256x256/apps/infinity-file-manager.png"
     fi
+    # The desktop shell's icon loader only supports raster PNG icons from the
+    # hicolor theme (it does not rasterize SVGs at runtime), so pre-render the
+    # file manager SVG into the standard PNG sizes. If rasterization is not
+    # possible, the shell falls back to its bundled icon at runtime.
+    local fm_svg="${ROOTFS}/usr/share/icons/hicolor/scalable/apps/infinity-file-manager.svg"
+    if [ -f "${fm_svg}" ]; then
+      if command -v rsvg-convert >/dev/null 2>&1; then
+        local size png tmp
+        for size in 512 256; do
+          mkdir -p "${ROOTFS}/usr/share/icons/hicolor/${size}x${size}/apps"
+          png="${ROOTFS}/usr/share/icons/hicolor/${size}x${size}/apps/infinity-file-manager.png"
+          tmp="${png}.tmp"
+          if rsvg-convert -w "${size}" -h "${size}" -o "${tmp}" "${fm_svg}"; then
+            install -Dm0644 "${tmp}" "${png}" || warn "could not install ${png}"
+          else
+            warn "rsvg-convert failed for ${size}x${size}; infinity-file-manager PNG not generated (shell will fall back)"
+          fi
+          rm -f "${tmp}"
+        done
+        if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+          gtk-update-icon-cache -f -t "${ROOTFS}/usr/share/icons/hicolor" >/dev/null 2>&1 || true
+        fi
+      else
+        warn "rsvg-convert not installed; infinity-file-manager SVG not rasterized to PNGs (desktop shell will fall back to its bundled icon)"
+      fi
+    fi
     # System install from the full checkout: installs the icon font to
     # /usr/share/fonts/truetype/infinity-file-manager/ (needs coreutils
     # base64 at build time; exec bit may be lost, so run via bash).
