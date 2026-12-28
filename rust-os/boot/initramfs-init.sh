@@ -24,26 +24,56 @@ export PATH
 SPLASH_ACTIVE=0
 SPLASH_LOG=/run/infinity-boot.log
 SPLASH_PIDFILE=/run/infinity-splash.pid
+SPLASH_PID=""
 
 start_splash() {
   if [ -x /bin/infinity-splash ] && /bin/infinity-splash enabled && [ -c /dev/tty0 ]; then
     mkdir -p /run
-    : > "$SPLASH_LOG"
-    quiet_console
-    /bin/infinity-splash run --tty /dev/tty0 --log "$SPLASH_LOG" --pidfile "$SPLASH_PIDFILE" </dev/null >/dev/null 2>&1 &
-    sleep 0.2
-    if kill -0 $! 2>/dev/null; then
-      SPLASH_ACTIVE=1
+    rm -f "$SPLASH_PIDFILE" "${SPLASH_PIDFILE}.ready"
+    : >> "$SPLASH_LOG" 2>/dev/null || true
+    
+    if command -v setsid >/dev/null 2>&1; then
+      setsid /bin/infinity-splash run --tty /dev/tty0 --log "$SPLASH_LOG" --pidfile "$SPLASH_PIDFILE" </dev/null >> "$SPLASH_LOG" 2>&1 &
     else
-      SPLASH_ACTIVE=0
-      restore_console
+      /bin/infinity-splash run --tty /dev/tty0 --log "$SPLASH_LOG" --pidfile "$SPLASH_PIDFILE" </dev/null >> "$SPLASH_LOG" 2>&1 &
+    fi
+    SPLASH_PID=$!
+
+    local i=0
+    while [ $i -lt 30 ]; do
+      if [ -f "${SPLASH_PIDFILE}.ready" ]; then
+        read -r _splash_pid < "$SPLASH_PIDFILE" 2>/dev/null || _splash_pid=""
+        if [ -n "$_splash_pid" ] && kill -0 "$_splash_pid" 2>/dev/null; then
+          SPLASH_ACTIVE=1
+          quiet_console
+          echo "infinity-boot: splash started successfully" >> "$SPLASH_LOG" 2>/dev/null || true
+          echo "infinity-boot: splash started successfully" > /dev/ttyS0 2>/dev/null || true
+          return 0
+        fi
+      fi
+      if ! kill -0 "$SPLASH_PID" 2>/dev/null; then
+        break
+      fi
+      sleep 0.1
+      i=$((i + 1))
+    done
+
+    SPLASH_ACTIVE=0
+    restore_console
+    /bin/infinity-splash stop --pidfile "$SPLASH_PIDFILE" >/dev/null 2>&1 || true
+    rm -f "$SPLASH_PIDFILE" "${SPLASH_PIDFILE}.ready"
+    echo "infinity-boot: splash failed to start, falling back to text console" >> "$SPLASH_LOG" 2>/dev/null || true
+    echo "infinity-boot: splash failed to start, falling back to text console" > /dev/ttyS0 2>/dev/null || true
+    if [ -c /dev/tty0 ]; then
+      echo "infinity-boot: splash failed to start, falling back to text console" > /dev/tty0 2>/dev/null || true
     fi
   fi
 }
 
 stop_splash() {
-  if [ "${SPLASH_ACTIVE:-0}" = 1 ] || [ -f "$SPLASH_PIDFILE" ]; then
-    /bin/infinity-splash stop --pidfile "$SPLASH_PIDFILE" || true
+  if [ "${SPLASH_ACTIVE:-0}" = 1 ] || [ -f "$SPLASH_PIDFILE" ] || [ -f "${SPLASH_PIDFILE}.ready" ]; then
+    /bin/infinity-splash stop --pidfile "$SPLASH_PIDFILE" >/dev/null 2>&1 || true
+    rm -f "$SPLASH_PIDFILE" "${SPLASH_PIDFILE}.ready"
     SPLASH_ACTIVE=0
     restore_console
   fi
@@ -52,8 +82,14 @@ stop_splash() {
 say() {
   local wrote=0
   if [ "${SPLASH_ACTIVE:-0}" = 1 ]; then
-    echo "$*" >> "$SPLASH_LOG" 2>/dev/null || true
+    if [ ! -f "${SPLASH_PIDFILE}.ready" ] || ( [ -n "$SPLASH_PID" ] && ! kill -0 "$SPLASH_PID" 2>/dev/null ); then
+      SPLASH_ACTIVE=0
+      restore_console
+    fi
   fi
+
+  echo "$*" >> "$SPLASH_LOG" 2>/dev/null || true
+
   if [ -c /dev/ttyS0 ]; then
     echo "$*" > /dev/ttyS0 2>/dev/null && wrote=1
   fi
@@ -136,18 +172,13 @@ if [ -c /dev/tty0 ]; then
   exec </dev/tty0 >/dev/tty0 2>&1
 fi
 
-# Start Plymouth-like boot animator
-start_splash || true
-
-# Load needed filesystem modules. isofs provides iso9660, exfat/vfat read the
-# Ventoy data partition, loop allows mounting an ISO file, squashfs+overlay
-# build the live root.
-for module in squashfs overlay loop zstd isofs udf sr_mod cdrom \
-  nls_base nls_cp437 nls_iso8859-1 nls_utf8 usb-storage uas sd_mod xhci-hcd \
-  xhci-pci ahci nvme virtio_blk virtio_pci ext4 vfat fat exfat \
-  serio i8042 atkbd psmouse usbhid hid_generic; do
+# fbcon must exist before splash so simpledrm/efifb provide a framebuffer
+# Load modules first; keep text visible until splash is fully ready.
+for module in squashfs overlay loop zstd isofs udf sr_mod cdrom nls_base nls_cp437 nls_iso8859-1 nls_utf8 usb-storage uas sd_mod xhci-hcd xhci-pci ahci nvme virtio_blk virtio_pci ext4 vfat fat exfat serio i8042 atkbd psmouse usbhid hid_generic drm simpledrm i915 bochs virtio-gpu efifb drm_kms_helper; do
   modprobe "$module" 2>/dev/null || true
 done
+
+start_splash || true
 
 # Ask the SCSI layer to look again for disks (slow USB bridges, optical drives).
 rescan_disks() {

@@ -1,28 +1,62 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# initramfs-tools init-top script to start Infinity boot splash
-
+# Copyright (C) 2026 Infinity OS Contributors
+# Initialize initramfs top-level stage with quiet splash startup.
 PREREQ=""
-
-prereqs() {
-  echo "$PREREQ"
+prereqs()
+{
+    echo "$PREREQ"
 }
-
 case $1 in
-  prereqs)
+prereqs)
     prereqs
     exit 0
     ;;
 esac
 
-# Start boot splash early if supported and enabled
-if [ -x /bin/infinity-splash ] && /bin/infinity-splash enabled; then
-  mkdir -p /run
-  : > /run/infinity-boot.log
-  if [ -w /proc/sys/kernel/printk ]; then
-    echo "1 4 1 7" > /proc/sys/kernel/printk 2>/dev/null || true
-  fi
-  /bin/infinity-splash run --tty /dev/tty0 --log /run/infinity-boot.log --pidfile /run/infinity-splash.pid </dev/null >/dev/null 2>&1 &
-fi
+SPLASH_LOG=/run/infinity-boot.log
+SPLASH_PIDFILE=/run/infinity-splash.pid
 
+if [ -x /bin/infinity-splash ] && /bin/infinity-splash enabled && [ -c /dev/tty0 ]; then
+    mkdir -p /run
+    rm -f "$SPLASH_PIDFILE" "${SPLASH_PIDFILE}.ready"
+    : >> "$SPLASH_LOG" 2>/dev/null || true
+
+    if command -v setsid >/dev/null 2>&1; then
+        setsid /bin/infinity-splash run --tty /dev/tty0 --log "$SPLASH_LOG" --pidfile "$SPLASH_PIDFILE" </dev/null >> "$SPLASH_LOG" 2>&1 &
+    else
+        /bin/infinity-splash run --tty /dev/tty0 --log "$SPLASH_LOG" --pidfile "$SPLASH_PIDFILE" </dev/null >> "$SPLASH_LOG" 2>&1 &
+    fi
+    SPLASH_PID=$!
+
+    i=0
+    while [ $i -lt 30 ]; do
+        if [ -f "${SPLASH_PIDFILE}.ready" ]; then
+            read -r _splash_pid < "$SPLASH_PIDFILE" 2>/dev/null || _splash_pid=""
+            if [ -n "$_splash_pid" ] && kill -0 "$_splash_pid" 2>/dev/null; then
+                if [ -w /proc/sys/kernel/printk ]; then
+                    echo "1 4 1 7" > /proc/sys/kernel/printk 2>/dev/null || true
+                fi
+                echo "infinity-splash: started successfully" >> "$SPLASH_LOG" 2>/dev/null || true
+                exit 0
+            fi
+        fi
+        if ! kill -0 "$SPLASH_PID" 2>/dev/null; then
+            break
+        fi
+        sleep 0.1
+        i=$((i + 1))
+    done
+
+    /bin/infinity-splash stop --pidfile "$SPLASH_PIDFILE" >/dev/null 2>&1 || true
+    rm -f "$SPLASH_PIDFILE" "${SPLASH_PIDFILE}.ready"
+    if [ -w /proc/sys/kernel/printk ]; then
+        echo "4 4 1 7" > /proc/sys/kernel/printk 2>/dev/null || true
+    fi
+    echo "infinity-splash: failed to start" >> "$SPLASH_LOG" 2>/dev/null || true
+    echo "infinity-splash: failed to start" > /dev/tty0 2>/dev/null || true
+    if [ -c /dev/ttyS0 ]; then
+        echo "infinity-splash: failed to start" > /dev/ttyS0 2>/dev/null || true
+    fi
+fi
 exit 0

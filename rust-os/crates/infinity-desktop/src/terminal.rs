@@ -212,6 +212,7 @@ impl InfinityTerminal {
         let id = self.next_id;
         self.next_id += 1;
         let shell = default_shell();
+        let working_directory = terminal_cwd();
         let title = if self.tabs.is_empty() {
             "Infinity Terminal".to_string()
         } else {
@@ -221,7 +222,10 @@ impl InfinityTerminal {
             id,
             ctx.clone(),
             self.tx.clone(),
-            BackendSettings { shell: shell.clone() },
+            BackendSettings {
+                shell: shell.clone(),
+                working_directory,
+            },
         ) {
             Ok(backend) => {
                 crate::log(&format!("terminal tab {id} started {shell}"));
@@ -432,7 +436,7 @@ impl InfinityTerminal {
                             Pos2::new(header_rect.left() + 11.0, header_rect.top() + 7.0),
                             Vec2::splat(24.0),
                         );
-                        egui::Image::new(egui::include_image!("../assets/infinity-terminal.png"))
+                        egui::Image::from_bytes("bytes://infinity-terminal.png", include_bytes!(concat!(env!("OUT_DIR"), "/infinity-terminal.png")))
                             .rounding(6.0)
                             .paint_at(ui, icon_rect);
 
@@ -1122,6 +1126,16 @@ fn clamp_rect(rect: Rect, bounds: Rect) -> Rect {
     let min_x = rect.min.x.clamp(bounds.left(), (bounds.right() - size.x).max(bounds.left()));
     let min_y = rect.min.y.clamp(bounds.top(), (bounds.bottom() - size.y).max(bounds.top()));
     Rect::from_min_size(Pos2::new(min_x, min_y), size)
+}
+
+/// Open Terminal here.
+fn terminal_cwd() -> Option<std::path::PathBuf> {
+    let cwd = std::env::var("INFINITY_TERMINAL_CWD").ok()?;
+    if !cwd.is_empty() && std::path::Path::new(&cwd).is_dir() {
+        Some(std::path::PathBuf::from(cwd))
+    } else {
+        None
+    }
 }
 
 fn default_shell() -> String {

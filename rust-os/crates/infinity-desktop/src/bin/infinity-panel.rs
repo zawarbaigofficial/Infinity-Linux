@@ -394,6 +394,9 @@ struct TaskbarApp {
     desktops: Vec<DesktopApp>,
     desktop_scan: Instant,
     applied_light: bool,
+    drag_key: Option<String>,
+    drag_from: usize,
+    drag_dx: f32,
 }
 
 impl TaskbarApp {
@@ -425,6 +428,9 @@ impl TaskbarApp {
             desktops: apps::scan_desktop_apps(),
             desktop_scan: Instant::now(),
             applied_light,
+            drag_key: None,
+            drag_from: 0,
+            drag_dx: 0.0,
         }
     }
 
@@ -546,14 +552,14 @@ impl TaskbarApp {
         let center_y = bar.center().y;
 
         let bar_rect = if self.prefs.smooth() {
-            let r = bar.shrink2(Vec2::new(12.0, 5.0));
+            let r = bar.shrink2(Vec2::new(16.0, 7.0));
             // soft shadow
             let shadow_rect1 = r.translate(Vec2::new(0.0, 2.0));
             let shadow_rect2 = r.translate(Vec2::new(0.0, 4.0));
             p.rect_filled(shadow_rect1, Rounding::same(18.0), Color32::from_black_alpha(20));
             p.rect_filled(shadow_rect2, Rounding::same(18.0), Color32::from_black_alpha(10));
-            p.rect_filled(r, Rounding::same(16.0), palette.panel_acrylic);
-            p.rect_stroke(r, Rounding::same(16.0), Stroke::new(1.0, palette.border));
+            p.rect_filled(r, Rounding::same(21.0), palette.panel_acrylic);
+            p.rect_stroke(r, Rounding::same(21.0), Stroke::new(1.0, palette.border));
             r
         } else {
             p.rect_filled(bar, Rounding::ZERO, palette.panel_acrylic);
@@ -586,9 +592,9 @@ impl TaskbarApp {
             + entries.len() as f32 * app_slot;
         let left_mode = self.prefs.taskbar_align == "left";
         let group_x = if left_mode {
-            bar.left() + 10.0
+            bar_rect.left() + 10.0
         } else {
-            (bar.center().x - group_w / 2.0).max(bar.left() + 24.0)
+            (bar_rect.center().x - group_w / 2.0).max(bar_rect.left() + 24.0)
         };
 
         // Start button: four modern panes in cyan / purple gradient tones.
@@ -658,20 +664,35 @@ impl TaskbarApp {
         // Click: launch, focus/minimize, or open the window picker for a
         // group. Middle-click: close. Right-click: app menu (pin/unpin,
         // switch, minimize, maximize, close).
-        for entry in &entries {
+        let start_x = group_x + 40.0 + if search_w > 0.0 { 6.0 + search_w + 12.0 } else { 10.0 };
+        for (i, entry) in entries.iter().enumerate() {
             let r = Rect::from_center_size(Pos2::new(x + app_slot / 2.0, center_y), Vec2::splat(40.0));
             x += app_slot;
-            let resp = ui.interact(r, egui::Id::new(("tb-app", &entry.key)), egui::Sense::click());
+            
+            let is_pinned = i < self.pinned.len() && !entry.pin_key.is_empty();
+            let is_dragging = self.drag_key.as_ref() == Some(&entry.pin_key);
+            let resp = ui.interact(r, egui::Id::new(("tb-app", &entry.key)), if is_pinned { egui::Sense::click_and_drag() } else { egui::Sense::click() });
+            
+            if resp.drag_started() {
+                self.drag_key = Some(entry.pin_key.clone());
+                self.drag_from = i;
+                self.drag_dx = 0.0;
+            }
+            if is_dragging {
+                self.drag_dx += resp.drag_delta().x;
+            }
+
+            let paint_r = if is_dragging { r.translate(Vec2::new(self.drag_dx, 0.0)) } else { r };
             let running = !entry.windows.is_empty();
             let active = entry.windows.iter().any(|w| w.activated && !w.minimized);
             let open = entry.open;
-            if resp.hovered() || resp.is_pointer_button_down_on() || open || active {
-                p.rect_filled(r, Rounding::same(8.0), pal().elevated);
+            if resp.hovered() || resp.is_pointer_button_down_on() || open || active || is_dragging {
+                p.rect_filled(paint_r, Rounding::same(8.0), pal().elevated);
             }
-            if active {
-                p.rect_stroke(r, Rounding::same(8.0), Stroke::new(1.0, pal().border_strong));
+            if active && !is_dragging {
+                p.rect_stroke(paint_r, Rounding::same(8.0), Stroke::new(1.0, pal().border_strong));
             }
-            let tile = Rect::from_center_size(r.center(), Vec2::splat(30.0));
+            let tile = Rect::from_center_size(paint_r.center(), Vec2::splat(30.0));
             let px = icon_px(ui.ctx(), tile);
             let tex = if let Some(id) = entry.builtin {
                 self.icons.texture(ui.ctx(), app_entry(id).icon, px)
@@ -692,7 +713,7 @@ impl TaskbarApp {
             if active {
                 p.rect_filled(
                     Rect::from_center_size(
-                        Pos2::new(r.center().x, r.bottom() - 1.0),
+                        Pos2::new(paint_r.center().x, paint_r.bottom() - 1.0),
                         Vec2::new(18.0, 3.0),
                     ),
                     Rounding::same(1.5),
@@ -701,14 +722,28 @@ impl TaskbarApp {
             } else if running || open {
                 p.rect_filled(
                     Rect::from_center_size(
-                        Pos2::new(r.center().x, r.bottom() - 1.0),
+                        Pos2::new(paint_r.center().x, paint_r.bottom() - 1.0),
                         Vec2::new(8.0, 3.0),
                     ),
                     Rounding::same(1.5),
                     self.prefs.accent.gamma_multiply(0.6),
                 );
             }
-            if resp.clicked() {
+
+            let mut drag_finished = false;
+            if resp.drag_stopped() && is_dragging {
+                let target = (self.drag_from as f32 + self.drag_dx / app_slot).round() as i32;
+                let target = target.clamp(0, (self.pinned.len() - 1) as i32) as usize;
+                if target != self.drag_from {
+                    let key = self.pinned.remove(self.drag_from);
+                    self.pinned.insert(target, key);
+                    apps::save_pin_keys(&self.pinned);
+                }
+                drag_finished = true;
+            }
+
+            let was_dragging = is_dragging && self.drag_dx.abs() > 6.0;
+            if resp.clicked() && !was_dragging {
                 if entry.builtin == Some(AppId::Network) {
                     apps::toggle_popup("network", &["--network"]);
                 } else if entry.windows.is_empty() {
@@ -760,18 +795,27 @@ impl TaskbarApp {
                     ],
                 );
             }
+            if drag_finished { self.drag_key = None; }
             if resp.hovered() {
-                let tip = if entry.windows.len() > 1 {
+                let mut tip = if entry.windows.len() > 1 {
                     format!("{} — {} windows", entry.name, entry.windows.len())
                 } else {
                     entry.name.clone()
                 };
+                if is_pinned { tip = format!("{} — Drag to reorder", tip); }
                 resp.on_hover_text(tip);
             }
         }
 
+        if let Some(_) = &self.drag_key {
+            let target = (self.drag_from as f32 + self.drag_dx / app_slot).round() as i32;
+            let target = target.clamp(0, (self.pinned.len() - 1) as i32) as usize;
+            let line_x = start_x + (target as f32 * app_slot) + (if target > self.drag_from { app_slot } else { 0.0 });
+            p.vline(line_x, bar_rect.y_range(), Stroke::new(2.0, self.prefs.accent));
+        }
+
         // System tray on the right.
-        let mut right = bar.right() - 14.0;
+        let mut right = bar_rect.right() - (if self.prefs.smooth() { 10.0 } else { 14.0 });
         let clock_rect = Rect::from_min_size(
             Pos2::new(right - 92.0, bar.top() + 8.0),
             Vec2::new(92.0, 40.0),
@@ -872,15 +916,16 @@ impl TaskbarApp {
 
         // Wi-Fi button + connected SSID / Tray Network.
         let wifi_label = if bar.width() >= 1280.0 {
-            self.net
-                .connected_ssid
-                .as_deref()
-                .map(|s| s.chars().take(16).collect::<String>())
+            if self.net.connected_wired.is_some() && self.net.connected_ssid.is_none() {
+                Some("Ethernet".to_string())
+            } else {
+                self.net.connected_ssid.as_deref().map(|s| s.chars().take(16).collect::<String>())
+            }
         } else {
             None
         };
         let wifi_w =
-            36.0 + wifi_label.as_ref().map(|s| s.len() as f32 * 6.4 + 6.0).unwrap_or(0.0);
+            36.0 + wifi_label.as_ref().map(|s| s.chars().count() as f32 * 6.4 + 6.0).unwrap_or(0.0);
         let wifi_rect =
             Rect::from_min_size(Pos2::new(right - wifi_w, center_y - 17.0), Vec2::new(wifi_w, 34.0));
         let wifi_resp = ui.interact(wifi_rect, egui::Id::new("tb-wifi"), egui::Sense::click());
@@ -895,9 +940,7 @@ impl TaskbarApp {
             palette.text_dim
         };
         let wifi_center = Pos2::new(wifi_rect.left() + 18.0, wifi_rect.center().y + 2.0);
-        if has_wired {
-            theme::draw_globe(&p, wifi_center, 7.0, net_color);
-        } else if has_wifi {
+        if has_wifi {
             draw_wifi_glyph(&p, wifi_center, net_color);
         } else {
             theme::draw_globe(&p, wifi_center, 7.0, net_color);
@@ -924,6 +967,7 @@ impl TaskbarApp {
             };
             wifi_resp.on_hover_text(tip);
         }
+
         // Right-click on empty taskbar opens taskbar options menu.
         let secondary = ctx.input(|i| {
             i.pointer
@@ -942,6 +986,7 @@ impl TaskbarApp {
 }
 
 impl eframe::App for TaskbarApp {
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] { [0.0, 0.0, 0.0, 0.0] }
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -961,7 +1006,7 @@ impl eframe::App for TaskbarApp {
             self.last_tick = now;
             let _ = fs::write(
                 format!("{}/infinity-panel.heartbeat", apps::runtime_dir()),
-                format!("{now}\n"),
+                format!("{now} {}\n", std::process::id()),
             );
             self.prefs = system::load_prefs();
             let cur_light = self.prefs.taskbar_light();
@@ -1006,6 +1051,7 @@ struct StartApp {
     /// Installed `.desktop` apps scanned when the Start menu opens.
     desktops: Vec<DesktopApp>,
     pinned: Vec<String>,
+    expanded: bool,
 }
 
 impl StartApp {
@@ -1018,11 +1064,13 @@ impl StartApp {
             prefs: system::load_prefs(),
             desktops: apps::scan_desktop_apps(),
             pinned: apps::load_pin_keys(),
+            expanded: system::load_prefs().start_menu_expanded,
         }
     }
 }
 
 impl eframe::App for StartApp {
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] { [0.0, 0.0, 0.0, 0.0] }
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if self.close.check(ctx) {
             close_self(ctx);
@@ -1036,6 +1084,8 @@ impl eframe::App for StartApp {
         let mut do_power_off = false;
         let mut do_restart = false;
         let mut do_lock = false;
+        let mut toggle_expanded = false;
+        let columns = if self.expanded { 6 } else { 4 };
         let start_px = (44.0 * ctx.pixels_per_point()).round().max(16.0) as u32;
         let icons_tex: Vec<(AppId, Option<egui::TextureHandle>)> = APPS
             .iter()
@@ -1050,9 +1100,28 @@ impl eframe::App for StartApp {
                 || subtitle.to_lowercase().contains(&query)
         };
 
+        // The Start window is always the expanded size with a transparent
+        // clear colour; the menu card is drawn bottom-centre inside it, so
+        // Expand/Collapse works instantly without a compositor resize
+        // (labwc fixedPosition rules can refuse client resize requests).
         egui::CentralPanel::default()
-            .frame(menu_popup_frame())
+            .frame(egui::Frame::none().fill(Color32::TRANSPARENT))
             .show(ctx, |ui| {
+                let card_size = if self.expanded {
+                    Vec2::new(760.0, 640.0)
+                } else {
+                    Vec2::new(536.0, 486.0)
+                }
+                .min(ui.max_rect().size());
+                let card = Rect::from_min_size(
+                    Pos2::new(
+                        ui.max_rect().center().x - card_size.x / 2.0,
+                        ui.max_rect().bottom() - card_size.y,
+                    ),
+                    card_size,
+                );
+                ui.allocate_ui_at_rect(card, |ui| {
+                    menu_popup_frame().show(ui, |ui| {
                 let search_resp = ui.add(
                     egui::TextEdit::singleline(&mut self.search)
                         .hint_text("Search apps and files")
@@ -1066,7 +1135,7 @@ impl eframe::App for StartApp {
                 ui.add_space(8.0);
                 egui::ScrollArea::vertical()
                     .id_salt("start-scroll")
-                    .max_height(336.0)
+                    .max_height(if self.expanded { 470.0 } else { 336.0 })
                     .auto_shrink([false, false])
                     .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
                     .show(ui, |ui| {
@@ -1078,7 +1147,7 @@ impl eframe::App for StartApp {
                         );
                         ui.add_space(2.0);
                         egui::Grid::new("start-pinned-grid")
-                            .num_columns(4)
+                            .num_columns(columns)
                             .spacing([6.0, 6.0])
                             .show(ui, |ui| {
                                 let mut col = 0;
@@ -1129,7 +1198,7 @@ impl eframe::App for StartApp {
                                         resp.on_hover_text(app.subtitle);
                                     }
                                     col += 1;
-                                    if col == 4 {
+                                    if col == columns {
                                         col = 0;
                                         ui.end_row();
                                     }
@@ -1150,7 +1219,7 @@ impl eframe::App for StartApp {
                         // /usr/share/applications, ~/.local/share/applications
                         // and the Flatpak export directories.
                         egui::Grid::new("start-installed-grid")
-                            .num_columns(4)
+                            .num_columns(columns)
                             .spacing([6.0, 6.0])
                             .show(ui, |ui| {
                                 let mut col = 0;
@@ -1222,7 +1291,7 @@ impl eframe::App for StartApp {
                                         });
                                     }
                                     col += 1;
-                                    if col == 4 {
+                                    if col == columns {
                                         col = 0;
                                         ui.end_row();
                                     }
@@ -1273,12 +1342,21 @@ impl eframe::App for StartApp {
                     ui.painter().text(Pos2::new(r3.left() + 28.0, r3.center().y), Align2::LEFT_CENTER, "Lock", FontId::proportional(12.5), pal().text);
                     if resp3.clicked() { do_lock = true; }
 
+                    let (r4, resp4) = ui.allocate_exact_size(btn_size, egui::Sense::click());
+                    if resp4.hovered() {
+                        ui.painter().rect_filled(r4, Rounding::same(8.0), pal().menu_hover);
+                    }
+                    ui.painter().text(r4.center(), Align2::CENTER_CENTER, if self.expanded { "Collapse" } else { "Expand" }, FontId::proportional(12.5), pal().text);
+                    if resp4.clicked() { toggle_expanded = true; }
+
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(
                             RichText::new("Infinity OS 1.0 Beta")
                                 .color(accent)
                                 .size(11.0),
                         );
+                    });
+                });
                     });
                 });
             });
@@ -1313,6 +1391,10 @@ impl eframe::App for StartApp {
         if do_lock {
             apps::lock_screen();
             close_self(ctx);
+        }
+        if toggle_expanded {
+            self.expanded = !self.expanded;
+            system::set_setting("start_menu_expanded", if self.expanded { "true" } else { "false" });
         }
     }
 }
@@ -1404,6 +1486,7 @@ impl QuickApp {
 }
 
 impl eframe::App for QuickApp {
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] { [0.0, 0.0, 0.0, 0.0] }
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if self.close.check(ctx) {
             close_self(ctx);
@@ -1493,11 +1576,7 @@ impl eframe::App for QuickApp {
                     "Not connected".to_string()
                 };
 
-                let wifi_icon = if snapshot.connected_ssid.is_some() || snapshot.connected_wired.is_some() {
-                    MenuIcon::Wifi
-                } else {
-                    MenuIcon::Globe
-                };
+                let wifi_icon = if snapshot.connected_ssid.is_some() { MenuIcon::Wifi } else { MenuIcon::Globe };
 
                 let wifi_label = format!("Wi-Fi · {wifi_status}");
                 if menu_row(ui, &wifi_label, wifi_icon, None, Some(snapshot.wifi_enabled), accent) {
@@ -1722,9 +1801,12 @@ struct NetworkApp {
     net_action_rx: Option<Receiver<Result<String, String>>>,
     net_last_scan: Option<Instant>,
     net_rescanned_at: Instant,
-    net_selected: Option<String>,
+    net_selected: Option<WifiNetwork>,
     net_password: String,
-    net_message: Option<String>,
+    net_identity: String,
+    net_show_password: bool,
+    net_focus_password: bool,
+    net_message: Option<(String, bool)>,
     net_busy: bool,
     prefs: DesktopPrefs,
     close: PopupClose,
@@ -1740,6 +1822,9 @@ impl NetworkApp {
             net_rescanned_at: Instant::now(),
             net_selected: None,
             net_password: String::new(),
+            net_identity: String::new(),
+            net_show_password: false,
+            net_focus_password: false,
             net_message: None,
             net_busy: false,
             prefs: system::load_prefs(),
@@ -1763,6 +1848,11 @@ impl NetworkApp {
         if let Some(rx) = &self.net_rx {
             if let Ok(snapshot) = rx.try_recv() {
                 self.net = snapshot;
+                if let Some(ref selected) = self.net_selected {
+                    if let Some(fresh) = self.net.networks.iter().find(|n| n.ssid == selected.ssid) {
+                        self.net_selected = Some(fresh.clone());
+                    }
+                }
                 self.net_rx = None;
             }
         }
@@ -1772,18 +1862,24 @@ impl NetworkApp {
                 self.net_busy = false;
                 match result {
                     Ok(msg) => {
-                        self.net_message = Some(msg);
+                        self.net_message = Some((msg, false));
                         self.net_selected = None;
                         self.net_password.clear();
+                        self.net_identity.clear();
+                        self.net_focus_password = false;
                     }
-                    Err(err) => self.net_message = Some(err),
+                    Err(err) => {
+                        self.net_message = Some((err, true));
+                        self.net_focus_password = true;
+                    }
                 }
                 self.net_last_scan = None;
-                self.net_rescanned_at = Instant::now() - Duration::from_secs(30);
+                self.net_rescanned_at = Instant::now() - Duration::from_secs(28);
             }
         }
         if self.net_rx.is_none()
             && !self.net_busy
+            && self.net_selected.is_none()
             && self
                 .net_last_scan
                 .map(|t| t.elapsed() > Duration::from_secs(8))
@@ -1796,6 +1892,7 @@ impl NetworkApp {
 }
 
 impl eframe::App for NetworkApp {
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] { [0.0, 0.0, 0.0, 0.0] }
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if self.close.check(ctx) {
             close_self(ctx);
@@ -1807,21 +1904,44 @@ impl eframe::App for NetworkApp {
         let mut refresh = false;
         let mut enable_wifi = false;
         let mut select: Option<WifiNetwork> = None;
-        let mut connect: Option<(String, Option<String>)> = None;
-        let mut disconnect: Option<String> = None;
+        let mut deselect = false;
+        let mut connect: Option<(String, Option<String>, Option<String>)> = None;
+        let mut disconnect_device: Option<String> = None;
+        let mut forget_ssid: Option<String> = None;
+        let mut cancel = false;
         let mut close = false;
+        let mut focus_consumed = false;
+        let mut submit = false;
+
         let snapshot = self.net.clone();
-        let selected_ssid = self.net_selected.clone();
+        let selected = self.net_selected.clone();
         let message = self.net_message.clone();
         let busy = self.net_busy;
         let accent = self.prefs.accent;
         let mut password = self.net_password.clone();
+        let mut identity = self.net_identity.clone();
+        let mut show_password = self.net_show_password;
+        let mut focus_password = self.net_focus_password;
+        let scanning = self.net_rx.is_some();
+
+        let list_max_height = match selected.as_ref() {
+            None => 205.0,
+            Some(sel) => {
+                if snapshot.connected_ssid.as_deref() == Some(&sel.ssid) || sel.is_open() {
+                    120.0
+                } else if sel.is_enterprise() {
+                    62.0
+                } else {
+                    92.0
+                }
+            }
+        };
 
         egui::CentralPanel::default()
             .frame(menu_popup_frame())
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    let header_icon = if snapshot.connected_ssid.is_some() || snapshot.connected_wired.is_some() {
+                    let header_icon = if snapshot.connected_ssid.is_some() {
                         MenuIcon::Wifi
                     } else {
                         MenuIcon::Globe
@@ -1838,15 +1958,15 @@ impl eframe::App for NetworkApp {
                 ui.add_space(4.0);
                 theme::menu_separator(ui, &pal());
                 ui.add_space(4.0);
-                egui::ScrollArea::vertical()
-                    .id_salt("network-scroll")
-                    .auto_shrink([false, false])
-                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
-                    .show(ui, |ui| {
+
                 let status = if let Some(ssid) = &snapshot.connected_ssid {
                     format!("Connected to {ssid}")
-                } else if let Some(wired) = &snapshot.connected_wired {
-                    format!("Ethernet connected: {wired}")
+                } else if snapshot.connected_wired.is_some() {
+                    if let Some(ref dev) = snapshot.connected_wired_device {
+                        format!("Ethernet connected: {dev}")
+                    } else {
+                        "Ethernet connected".to_string()
+                    }
                 } else if snapshot.available {
                     if snapshot.wifi_enabled {
                         "Not connected to Wi-Fi".to_string()
@@ -1854,17 +1974,13 @@ impl eframe::App for NetworkApp {
                         "Wi-Fi is turned off".to_string()
                     }
                 } else {
-                    "NetworkManager is starting…".to_string()
+                    "NetworkManager is starting...".to_string()
                 };
-                let connected =
-                    snapshot.connected_ssid.is_some() || snapshot.connected_wired.is_some();
+                let connected = snapshot.connected_ssid.is_some() || snapshot.connected_wired.is_some();
                 ui.label(
-                    RichText::new(status).color(if connected {
-                        accent
-                    } else {
-                        pal().text_dim
-                    }),
+                    RichText::new(status).color(if connected { accent } else { pal().text_dim }),
                 );
+
                 if snapshot.available && !snapshot.has_wifi {
                     ui.add_space(4.0);
                     ui.label(
@@ -1873,6 +1989,7 @@ impl eframe::App for NetworkApp {
                             .size(11.0),
                     );
                 }
+
                 if snapshot.available && snapshot.has_wifi {
                     ui.add_space(2.0);
                     let wifi_label = if snapshot.wifi_enabled { "Wi-Fi Enabled" } else { "Wi-Fi Disabled" };
@@ -1881,19 +1998,25 @@ impl eframe::App for NetworkApp {
                     }
                     theme::menu_separator(ui, &pal());
                 }
+
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    if snapshot.connected_ssid.is_some() {
-                        if let Some(device) = &snapshot.connected_device {
-                            if ui.button("Disconnect").clicked() {
-                                disconnect = Some(device.clone());
+                    if snapshot.connected_wired.is_some() {
+                        if let Some(device) = &snapshot.connected_wired_device {
+                            if ui.add_enabled(!busy, egui::Button::new("Disconnect Ethernet")).clicked() {
+                                disconnect_device = Some(device.clone());
                             }
                         }
                     }
-                    if ui.button("Refresh networks").clicked() {
+                    ui.add_space(8.0);
+                    if ui.add_enabled(!busy && !scanning, egui::Button::new("Refresh networks")).clicked() {
                         refresh = true;
                     }
+                    if scanning {
+                        ui.label(RichText::new("Scanning...").color(pal().text_dim).size(11.0));
+                    }
                 });
+
                 ui.add_space(6.0);
                 ui.separator();
                 ui.add_space(4.0);
@@ -1904,16 +2027,17 @@ impl eframe::App for NetworkApp {
                         .strong(),
                 );
                 ui.add_space(2.0);
+
                 egui::ScrollArea::vertical()
                     .id_salt("network-list-scroll")
-                    .max_height(190.0)
+                    .max_height(list_max_height)
                     .auto_shrink([false, false])
                     .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
                     .show(ui, |ui| {
                         if snapshot.networks.is_empty() {
                             ui.add_space(12.0);
                             let empty = if !snapshot.available {
-                                "NetworkManager is starting…"
+                                "NetworkManager is starting..."
                             } else if !snapshot.has_wifi {
                                 "No Wi-Fi hardware found. Ethernet works automatically."
                             } else if !snapshot.wifi_enabled {
@@ -1924,108 +2048,252 @@ impl eframe::App for NetworkApp {
                             ui.label(RichText::new(empty).color(pal().text_dim).size(12.0));
                         }
                         for net in &snapshot.networks {
+                            let row_height = 40.0;
                             let row = Rect::from_min_size(
                                 Pos2::new(ui.cursor().min.x, ui.cursor().min.y),
-                                Vec2::new(ui.available_width(), 38.0),
+                                Vec2::new(ui.available_width(), row_height),
                             );
+                            let is_selected = selected.as_ref().map_or(false, |s| s.ssid == net.ssid);
+                            let is_connected = snapshot.connected_ssid.as_deref() == Some(&net.ssid);
                             let resp = ui.interact(
                                 row,
-                                egui::Id::new(("wifi-row", net.ssid.as_str())),
+                                egui::Id::new(("wifi-row", &net.ssid)),
                                 egui::Sense::click(),
                             );
                             if resp.hovered() {
                                 ui.painter().rect_filled(row, Rounding::same(6.0), pal().elevated);
                             }
-                            if selected_ssid.as_deref() == Some(net.ssid.as_str()) {
+                            if is_selected {
                                 ui.painter().rect_stroke(
                                     row,
                                     Rounding::same(6.0),
-                                    Stroke::new(1.0, accent),
+                                    Stroke::new(1.5, accent),
                                 );
                             }
+                            if resp.has_focus() {
+                                ui.painter().rect_stroke(
+                                    row,
+                                    Rounding::same(6.0),
+                                    Stroke::new(1.5, pal().text),
+                                );
+                            }
+
                             draw_wifi_bars(
                                 ui.painter(),
-                                Pos2::new(row.left() + 14.0, row.center().y + 6.0),
+                                Pos2::new(row.left() + 14.0, row.center().y),
                                 net.signal,
                                 accent,
                             );
-                            let label = if snapshot.connected_ssid.as_deref()
-                                == Some(net.ssid.as_str())
-                            {
+
+                            let label = if is_connected {
                                 format!("{}  (connected)", net.ssid)
                             } else {
                                 net.ssid.clone()
                             };
+                            let label_pos = Pos2::new(row.left() + 36.0, row.center().y - 8.0);
+                            let truncated_label = if label.len() > 36 {
+                                format!("{}...", &label[..33])
+                            } else {
+                                label
+                            };
                             ui.painter().text(
-                                Pos2::new(row.left() + 36.0, row.center().y),
+                                label_pos,
                                 Align2::LEFT_CENTER,
-                                label,
+                                truncated_label,
                                 FontId::proportional(12.5),
                                 pal().text,
                             );
+
+                            let mut detail = String::new();
+                            detail.push_str(&net.security_label());
+                            detail.push_str(" · ");
+                            detail.push_str(&format!("{}%", net.signal));
+                            if snapshot.is_saved(&net.ssid) {
+                                detail.push_str(" · Saved");
+                            }
+                            if is_connected {
+                                detail.push_str(" · Connected");
+                            }
+                            ui.painter().text(
+                                Pos2::new(row.left() + 36.0, row.center().y + 9.0),
+                                Align2::LEFT_CENTER,
+                                detail,
+                                FontId::proportional(10.0),
+                                pal().text_dim,
+                            );
+
                             if net.secured() {
-                                theme::draw_lock(ui.painter(), Pos2::new(row.right() - 14.0, row.center().y), pal().text_dim);
+                                theme::draw_lock(ui.painter(), Pos2::new(row.right() - 18.0, row.center().y), pal().text_dim);
                             }
-                            if snapshot.connected_ssid.as_deref() == Some(net.ssid.as_str()) {
-                                theme::draw_check(ui.painter(), Pos2::new(row.right() - (if net.secured() { 32.0 } else { 14.0 }), row.center().y), accent);
+                            if is_connected {
+                                theme::draw_check(ui.painter(), Pos2::new(row.right() - (if net.secured() { 36.0 } else { 18.0 }), row.center().y), accent);
                             }
-                            if resp.clicked() {
-                                select = Some(net.clone());
+
+                            if resp.clicked() && !busy {
+                                if is_selected && !is_connected {
+                                    deselect = true;
+                                } else {
+                                    select = Some(net.clone());
+                                }
                             }
-                            ui.allocate_space(Vec2::new(row.width(), 38.0));
+                            ui.allocate_space(Vec2::new(row.width(), row_height));
                         }
                     });
 
-                if let Some(ssid) = &selected_ssid {
+                if let Some(sel) = &selected {
                     ui.add_space(6.0);
-                    let selected_net = snapshot.networks.iter().find(|n| &n.ssid == ssid);
-                    let already_connected =
-                        snapshot.connected_ssid.as_deref() == Some(ssid.as_str());
-                    if already_connected {
-                        ui.label(
-                            RichText::new(format!("Connected to {ssid}"))
-                                .color(accent)
-                                .size(12.0),
-                        );
-                    } else if let Some(net) = selected_net {
-                        if net.secured() {
-                            ui.add(
-                                egui::TextEdit::singleline(&mut password)
-                                    .password(true)
-                                    .hint_text("Password")
-                                    .desired_width(f32::INFINITY),
-                            );
-                            ui.add_space(2.0);
+                    let is_connected = snapshot.connected_ssid.as_deref() == Some(&sel.ssid);
+                    let is_saved = snapshot.is_saved(&sel.ssid);
+                    let title = if sel.secured() {
+                        format!("{} ({})", sel.ssid, sel.security_label())
+                    } else {
+                        sel.ssid.clone()
+                    };
+                    ui.label(RichText::new(title).size(13.0).strong());
+
+                    if is_connected {
+                        ui.add_space(4.0);
+                        ui.label(RichText::new("Connected").color(accent).size(12.0));
+                        ui.add_space(8.0);
+                        ui.horizontal(|ui| {
+                            if ui.add_enabled(!busy, egui::Button::new("Disconnect")).clicked() {
+                                disconnect_device = snapshot.connected_device.clone();
+                            }
+                            if is_saved && ui.add_enabled(!busy, egui::Button::new("Forget")).clicked() {
+                                forget_ssid = Some(sel.ssid.clone());
+                            }
+                        });
+                        if focus_password {
+                            focus_password = false;
                         }
-                        if ui
-                            .add_enabled(
-                                !busy,
-                                egui::Button::new(
-                                    RichText::new(if busy { "Connecting…" } else { "Connect" })
-                                        .strong(),
-                                )
-                                .fill(theme::ACCENT_BLUE)
-                                .min_size(Vec2::new(ui.available_width(), 30.0)),
-                            )
-                            .clicked()
-                        {
-                            let pw = if net.secured() && !password.is_empty() {
-                                Some(password.clone())
-                            } else {
-                                None
-                            };
-                            connect = Some((ssid.clone(), pw));
+                    } else {
+                        let mut submit_enter = false;
+                        if sel.is_open() {
+                            ui.add_space(4.0);
+                            ui.label(RichText::new("Open network - no password").color(pal().text_dim).size(11.0));
+                            if focus_password {
+                                focus_password = false;
+                            }
+                        } else if sel.is_enterprise() {
+                            ui.add_space(4.0);
+                            let ident_resp = ui.add(
+                                egui::TextEdit::singleline(&mut identity)
+                                    .hint_text("Username / identity")
+                                    .desired_width(f32::INFINITY)
+                                    .id_salt("wifi-identity"),
+                            );
+                            if focus_password && !focus_consumed {
+                                ident_resp.request_focus();
+                                focus_consumed = true;
+                            }
+                            if ident_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                                submit_enter = true;
+                            }
+                            ui.add_space(4.0);
+                            let pw_resp = ui.add(
+                                egui::TextEdit::singleline(&mut password)
+                                    .password(!show_password)
+                                    .hint_text("Password")
+                                    .desired_width(f32::INFINITY)
+                                    .id_salt("wifi-password"),
+                            );
+                            if focus_password && !focus_consumed {
+                                pw_resp.request_focus();
+                                focus_consumed = true;
+                            }
+                            if pw_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                                submit_enter = true;
+                            }
+                            ui.add_space(2.0);
+                            ui.horizontal(|ui| {
+                                ui.add(egui::Checkbox::new(&mut show_password, "Show password"));
+                            });
+                            if !password.is_empty() {
+                                if let Err(e) = network::validate_password(&sel.security, &password) {
+                                    ui.add_space(2.0);
+                                    ui.label(RichText::new(e).color(Color32::from_rgb(0xE5, 0x53, 0x4B)).size(11.0));
+                                }
+                            }
+                        } else if sel.secured() {
+                            ui.add_space(4.0);
+                            let hint = if is_saved { "Password (leave empty to use saved)" } else { "Password" };
+                            let pw_resp = ui.add(
+                                egui::TextEdit::singleline(&mut password)
+                                    .password(!show_password)
+                                    .hint_text(hint)
+                                    .desired_width(f32::INFINITY)
+                                    .id_salt("wifi-password"),
+                            );
+                            if focus_password && !focus_consumed {
+                                pw_resp.request_focus();
+                                focus_consumed = true;
+                            }
+                            if pw_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                                submit_enter = true;
+                            }
+                            ui.add_space(2.0);
+                            ui.horizontal(|ui| {
+                                ui.add(egui::Checkbox::new(&mut show_password, "Show password"));
+                            });
+                            if !password.is_empty() {
+                                if let Err(e) = network::validate_password(&sel.security, &password) {
+                                    ui.add_space(2.0);
+                                    ui.label(RichText::new(e).color(Color32::from_rgb(0xE5, 0x53, 0x4B)).size(11.0));
+                                }
+                            }
+                        }
+
+                        let can_connect = !busy && (sel.is_open() ||
+                            (sel.is_enterprise() && !identity.trim().is_empty() && network::validate_password(&sel.security, &password).is_ok()) ||
+                            (sel.secured() && ((is_saved && password.is_empty()) || network::validate_password(&sel.security, &password).is_ok())));
+                        let pw_opt = if password.is_empty() { None } else { Some(password.clone()) };
+                        let ident_opt = if sel.is_enterprise() { Some(identity.clone()) } else { None };
+                        let connect_tuple = (sel.ssid.clone(), pw_opt, ident_opt);
+
+                        ui.add_space(8.0);
+                        ui.horizontal(|ui| {
+                            let button_text = if busy { "Connecting..." } else { "Connect" };
+                            if ui.add_enabled(can_connect, egui::Button::new(RichText::new(button_text).strong()).fill(accent).min_size(Vec2::new(100.0, 30.0))).clicked() {
+                                connect = Some(connect_tuple.clone());
+                            }
+                            if ui.add_enabled(!busy, egui::Button::new("Cancel")).clicked() {
+                                cancel = true;
+                            }
+                        });
+                        submit = submit_enter && can_connect;
+                        if submit {
+                            connect = Some(connect_tuple);
                         }
                     }
                 }
-                if let Some(msg) = &message {
+
+                if let Some((msg, is_error)) = &message {
                     ui.add_space(4.0);
-                    ui.label(RichText::new(msg).color(pal().text_dim).size(11.5));
+                    ui.label(RichText::new(msg).color(if *is_error { Color32::from_rgb(0xE5, 0x53, 0x4B) } else { accent }).size(11.5));
                 }
-                    });
             });
 
+        if cancel || deselect {
+            self.net_selected = None;
+            password.clear();
+            identity.clear();
+            focus_password = false;
+        } else if let Some(net) = select {
+            if selected.as_ref().map_or(true, |s| s.ssid != net.ssid) {
+                password.clear();
+                identity.clear();
+                self.net_message = None;
+            }
+            focus_password = net.secured();
+            self.net_selected = Some(net);
+        } else {
+            self.net_selected = selected;
+        }
         self.net_password = password;
+        self.net_identity = identity;
+        self.net_show_password = show_password;
+        self.net_focus_password = focus_password;
+
         if close {
             close_self(ctx);
         }
@@ -2037,7 +2305,7 @@ impl eframe::App for NetworkApp {
             if self.net_action_rx.is_none() {
                 self.net_busy = true;
                 let target_state = !snapshot.wifi_enabled;
-                self.net_message = Some(if target_state { "Turning Wi-Fi on…" } else { "Turning Wi-Fi off…" }.to_string());
+                self.net_message = Some((if target_state { "Turning Wi-Fi on..." } else { "Turning Wi-Fi off..." }.to_string(), false));
                 let (tx, rx) = std::sync::mpsc::channel();
                 std::thread::spawn(move || {
                     let _ = tx.send(network::set_wifi_enabled(target_state));
@@ -2045,32 +2313,41 @@ impl eframe::App for NetworkApp {
                 self.net_action_rx = Some(rx);
             }
         }
-        if let Some(net) = select {
-            if self.net_selected.as_deref() == Some(net.ssid.as_str()) {
-                self.net_selected = None;
-            } else {
-                self.net_selected = Some(net.ssid);
-                self.net_password.clear();
-            }
-        }
-        if let Some((ssid, pw)) = connect {
+        if let Some((ssid, pw_opt, ident_opt)) = connect {
             if self.net_action_rx.is_none() {
                 self.net_busy = true;
-                self.net_message = Some(format!("Connecting to {ssid}…"));
+                self.net_message = Some((format!("Connecting to {}...", ssid), false));
                 let (tx, rx) = std::sync::mpsc::channel();
                 std::thread::spawn(move || {
-                    let _ = tx.send(network::connect(&ssid, pw.as_deref()));
+                    let result = if let Some(identity) = ident_opt {
+                        network::connect_enterprise(&ssid, &identity, pw_opt.as_deref().unwrap_or(""))
+                    } else {
+                        network::connect(&ssid, pw_opt.as_deref())
+                    };
+                    let _ = tx.send(result);
                 });
                 self.net_action_rx = Some(rx);
             }
         }
-        if let Some(device) = disconnect {
+        if let Some(device) = disconnect_device {
             if self.net_action_rx.is_none() {
                 self.net_busy = true;
-                self.net_message = Some("Disconnecting…".to_string());
+                self.net_message = Some(("Disconnecting...".to_string(), false));
                 let (tx, rx) = std::sync::mpsc::channel();
                 std::thread::spawn(move || {
                     let result = network::disconnect(&device).map(|_| "Disconnected".to_string());
+                    let _ = tx.send(result);
+                });
+                self.net_action_rx = Some(rx);
+            }
+        }
+        if let Some(ssid) = forget_ssid {
+            if self.net_action_rx.is_none() {
+                self.net_busy = true;
+                self.net_message = Some(("Forgetting network...".to_string(), false));
+                let (tx, rx) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    let result = network::forget(&ssid).map(|_| format!("Forgot {}", ssid));
                     let _ = tx.send(result);
                 });
                 self.net_action_rx = Some(rx);
@@ -2122,6 +2399,7 @@ impl WindowMenuApp {
 }
 
 impl eframe::App for WindowMenuApp {
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] { [0.0, 0.0, 0.0, 0.0] }
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if self.close.check(ctx) {
             close_self(ctx);
@@ -2353,6 +2631,7 @@ struct TaskbarMenuApp {
 }
 
 impl eframe::App for TaskbarMenuApp {
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] { [0.0, 0.0, 0.0, 0.0] }
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if self.close.check(ctx) {
             close_self(ctx);
@@ -2519,6 +2798,7 @@ impl WindowPickApp {
 }
 
 impl eframe::App for WindowPickApp {
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] { [0.0, 0.0, 0.0, 0.0] }
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if self.close.check(ctx) {
             close_self(ctx);
@@ -2683,6 +2963,7 @@ struct ToastApp {
 }
 
 impl eframe::App for ToastApp {
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] { [0.0, 0.0, 0.0, 0.0] }
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if self.born.elapsed() > Duration::from_secs(4)
             || ctx.input(|i| i.key_pressed(egui::Key::Escape))
@@ -2974,6 +3255,7 @@ impl DrivesApp {
 }
 
 impl eframe::App for DrivesApp {
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] { [0.0, 0.0, 0.0, 0.0] }
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if self.close.check(ctx) {
             close_self(ctx);
@@ -3206,13 +3488,18 @@ fn main() -> eframe::Result<()> {
             eprintln!("infinity-panel: taskbar exited: {res:?}");
             res
         }
-        "--start" => run_window(
-            "Start",
-            "infinity-start",
-            [536.0, 486.0],
-            Some("start"),
-            StartApp::new,
-        ),
+        "--start" => {
+            // Always the expanded size; the card inside is drawn smaller
+            // when collapsed (see StartApp::update).
+            let size = [760.0, 640.0];
+            run_window(
+                "Start",
+                "infinity-start",
+                size,
+                Some("start"),
+                StartApp::new,
+            )
+        },
         // Windows / Super key tap and W-space: open the Start menu, or close
         // it when it is already open.
         "--toggle-start" => {

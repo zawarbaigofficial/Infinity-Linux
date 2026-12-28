@@ -223,7 +223,7 @@ fn default_keyboard_bindings() -> Vec<(Binding<InputKind>, BindingAction)> {
         R,            Modifiers::CTRL; BindingAction::Char('\x12');
         S,            Modifiers::CTRL; BindingAction::Char('\x13');
         T,            Modifiers::CTRL; BindingAction::Char('\x14');
-        U,            Modifiers::CTRL; BindingAction::Char('\x51');
+        U,            Modifiers::CTRL; BindingAction::Char('\x15');
         V,            Modifiers::CTRL; BindingAction::Char('\x16');
         W,            Modifiers::CTRL; BindingAction::Char('\x17');
         X,            Modifiers::CTRL; BindingAction::Char('\x18');
@@ -291,7 +291,7 @@ fn default_keyboard_bindings() -> Vec<(Binding<InputKind>, BindingAction)> {
         R,        Modifiers::SHIFT | Modifiers::CTRL; BindingAction::Char('\x12');
         S,        Modifiers::SHIFT | Modifiers::CTRL; BindingAction::Char('\x13');
         T,        Modifiers::SHIFT | Modifiers::CTRL; BindingAction::Char('\x14');
-        U,        Modifiers::SHIFT | Modifiers::CTRL; BindingAction::Char('\x51');
+        U,        Modifiers::SHIFT | Modifiers::CTRL; BindingAction::Char('\x15');
         V,        Modifiers::SHIFT | Modifiers::CTRL; BindingAction::Char('\x16');
         W,        Modifiers::SHIFT | Modifiers::CTRL; BindingAction::Char('\x17');
         X,        Modifiers::SHIFT | Modifiers::CTRL; BindingAction::Char('\x18');
@@ -332,8 +332,8 @@ fn platform_keyboard_bindings() -> Vec<(Binding<InputKind>, BindingAction)> {
 fn platform_keyboard_bindings() -> Vec<(Binding<InputKind>, BindingAction)> {
     generate_bindings!(
         KeyboardBinding;
-        C, Modifiers::SHIFT | Modifiers::COMMAND; BindingAction::Copy;
-        V, Modifiers::SHIFT | Modifiers::COMMAND; BindingAction::Paste;
+        C, Modifiers::SHIFT | Modifiers::CTRL; BindingAction::Copy;
+        V, Modifiers::SHIFT | Modifiers::CTRL; BindingAction::Paste;
     )
 }
 
@@ -486,5 +486,50 @@ mod tests {
             );
             assert_eq!(action, &found_action);
         }
+    }
+
+    #[test]
+    fn default_bindings_key_actions() {
+        let layout = BindingsLayout::default();
+        assert_eq!(
+            layout.get_action(
+                InputKind::KeyCode(Key::C),
+                Modifiers::CTRL,
+                TerminalMode::empty()
+            ),
+            BindingAction::Char('\x03')
+        );
+        assert_eq!(
+            layout.get_action(
+                InputKind::KeyCode(Key::Z),
+                Modifiers::CTRL,
+                TerminalMode::empty()
+            ),
+            BindingAction::Char('\x1a')
+        );
+        assert_eq!(
+            layout.get_action(
+                InputKind::KeyCode(Key::C),
+                Modifiers::SHIFT | Modifiers::CTRL,
+                TerminalMode::empty()
+            ),
+            BindingAction::Copy
+        );
+        assert_eq!(
+            layout.get_action(
+                InputKind::KeyCode(Key::V),
+                Modifiers::SHIFT | Modifiers::CTRL,
+                TerminalMode::empty()
+            ),
+            BindingAction::Paste
+        );
+        assert_eq!(
+            layout.get_action(
+                InputKind::KeyCode(Key::U),
+                Modifiers::CTRL,
+                TerminalMode::empty()
+            ),
+            BindingAction::Char('\x15')
+        );
     }
 }

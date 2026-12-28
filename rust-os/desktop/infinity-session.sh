@@ -41,40 +41,76 @@ export WEBKIT_DISABLE_COMPOSITING_MODE=1
 SPLASH_ACTIVE=0
 SPLASH_LOG=/run/infinity-boot.log
 SPLASH_PIDFILE=/run/infinity-splash.pid
-
 # Esc toggles splash<->boot-log text.
 # Serial ttyS0 logging preserved for CI.
 # Fail-safe: splash failure never breaks boot/session.
 # Compositor/login gate GUI must not fight splash.
 log() {
+  if [ "${SPLASH_ACTIVE:-0}" = 1 ]; then
+    if [ ! -f "${SPLASH_PIDFILE}.ready" ] || ! { read -r _pid < "$SPLASH_PIDFILE" 2>/dev/null && kill -0 "$_pid" 2>/dev/null; }; then
+      SPLASH_ACTIVE=0
+    fi
+  fi
   echo "infinity-session: $*" >> "$SPLASH_LOG" 2>/dev/null || true
   echo "infinity-session: $*" >> /dev/ttyS0 2>/dev/null || true
   if [ "${SPLASH_ACTIVE:-0}" = 0 ]; then
     echo "infinity-session: $*"
   fi
 }
-
 start_splash() {
   if [ -x /usr/bin/infinity-splash ] && /usr/bin/infinity-splash enabled 2>/dev/null && [ -c /dev/tty0 ]; then
     mkdir -p /run 2>/dev/null || true
     : >> "$SPLASH_LOG" 2>/dev/null || true
-    /usr/bin/infinity-splash run --tty /dev/tty0 --log "$SPLASH_LOG" --pidfile "$SPLASH_PIDFILE" </dev/null >/dev/null 2>&1 &
-    splash_pid=$!
-    sleep 0.2
-    if kill -0 "$splash_pid" 2>/dev/null; then
-      SPLASH_ACTIVE=1
-    else
-      SPLASH_ACTIVE=0
+
+    if [ -f "$SPLASH_PIDFILE" ] && [ -f "${SPLASH_PIDFILE}.ready" ]; then
+      read -r _existing_pid < "$SPLASH_PIDFILE" 2>/dev/null || true
+      if [ -n "$_existing_pid" ] && kill -0 "$_existing_pid" 2>/dev/null; then
+        SPLASH_ACTIVE=1
+        log "adopted existing splash process $_existing_pid"
+        return 0
+      fi
     fi
+
+    rm -f "$SPLASH_PIDFILE" "${SPLASH_PIDFILE}.ready" 2>/dev/null || true
+
+    if command -v setsid >/dev/null 2>&1; then
+      setsid /usr/bin/infinity-splash run --tty /dev/tty0 --log "$SPLASH_LOG" --pidfile "$SPLASH_PIDFILE" </dev/null >> "$SPLASH_LOG" 2>&1 &
+    else
+      /usr/bin/infinity-splash run --tty /dev/tty0 --log "$SPLASH_LOG" --pidfile "$SPLASH_PIDFILE" </dev/null >> "$SPLASH_LOG" 2>&1 &
+    fi
+    splash_pid=$!
+
+    _i=0
+    while [ $_i -lt 30 ]; do
+      if [ -f "${SPLASH_PIDFILE}.ready" ]; then
+        read -r _actual_pid < "$SPLASH_PIDFILE" 2>/dev/null || _actual_pid=""
+        if [ -n "$_actual_pid" ] && kill -0 "$_actual_pid" 2>/dev/null; then
+          SPLASH_ACTIVE=1
+          log "splash started successfully (pid $_actual_pid)"
+          return 0
+        fi
+      fi
+      if ! kill -0 "$splash_pid" 2>/dev/null; then
+        break
+      fi
+      sleep 0.1
+      _i=$((_i + 1))
+    done
+
+    SPLASH_ACTIVE=0
+    log "splash failed to start or become ready, fail-safe engaged"
+    /usr/bin/infinity-splash stop --pidfile "$SPLASH_PIDFILE" 2>/dev/null || true
+    rm -f "$SPLASH_PIDFILE" "${SPLASH_PIDFILE}.ready" 2>/dev/null || true
   else
     SPLASH_ACTIVE=0
   fi
 }
-
 stop_splash() {
-  if [ "${SPLASH_ACTIVE:-0}" = 1 ]; then
+  if [ "${SPLASH_ACTIVE:-0}" = 1 ] || [ -f "$SPLASH_PIDFILE" ] || [ -f "${SPLASH_PIDFILE}.ready" ]; then
     /usr/bin/infinity-splash stop --pidfile "$SPLASH_PIDFILE" 2>/dev/null || true
+    rm -f "$SPLASH_PIDFILE" "${SPLASH_PIDFILE}.ready" 2>/dev/null || true
     SPLASH_ACTIVE=0
+    log "splash stopped"
   fi
 }
 
@@ -183,8 +219,13 @@ prepare_labwc_config() {
   done
   TASKBAR_H=56
   Y_TASKBAR=$((SCREEN_H - TASKBAR_H))
-  START_W=536
-  START_H=486
+  DESKTOP_H=$((SCREEN_H - TASKBAR_H))
+  # Start window is always expanded size (transparent); the menu card
+  # inside shrinks when collapsed, so Expand needs no compositor resize.
+  START_W=760; START_H=640
+  [ "$START_W" -gt $((SCREEN_W - 24)) ] && START_W=$((SCREEN_W - 24))
+  [ "$START_H" -gt $((Y_TASKBAR - 24)) ] && START_H=$((Y_TASKBAR - 24))
+  [ "$START_H" -lt 320 ] && START_H=320
   X_START=$(( (SCREEN_W - START_W) / 2 ))
   Y_START=$(( Y_TASKBAR - 12 - START_H ))
   QUICK_W=344
@@ -230,6 +271,7 @@ prepare_labwc_config() {
     -e "s/@TASKBAR_H@/${TASKBAR_H}/g" -e "s/@Y_TASKBAR@/${Y_TASKBAR}/g" \
     -e "s/@X_START@/${X_START}/g" -e "s/@Y_START@/${Y_START}/g" \
     -e "s/@START_W@/${START_W}/g" -e "s/@START_H@/${START_H}/g" \
+    -e "s/@DESKTOP_H@/${DESKTOP_H}/g" \
     -e "s/@X_QUICK@/${X_QUICK}/g" -e "s/@Y_QUICK@/${Y_QUICK}/g" \
     -e "s/@QUICK_W@/${QUICK_W}/g" -e "s/@QUICK_H@/${QUICK_H}/g" \
     -e "s/@X_NETWORK@/${X_NETWORK}/g" -e "s/@Y_NETWORK@/${Y_NETWORK}/g" \
@@ -258,7 +300,7 @@ prepare_labwc_config() {
   if [ "$DESKTOP_UID" != 0 ]; then
     chown -R "$DESKTOP_UID:$DESKTOP_GID" "${DESKTOP_HOME}/.config" 2>/dev/null || true
   fi
-  log "labwc config prepared for ${SCREEN_W}x${SCREEN_H} (taskbar ${TASKBAR_H}px)"
+  log "labwc config prepared for ${SCREEN_W}x${SCREEN_H} (desktop ${DESKTOP_H}px, start ${START_W}x${START_H})"
 }
 prepare_labwc_config
 
@@ -830,6 +872,8 @@ run_compositor() {
     logfile="/tmp/infinity-${name}.log"
     : > "$logfile"
     started="$(date +%s)"
+    # Ensure splash is terminated before compositor/login gateGUI takes over
+    stop_splash
     if command -v setsid >/dev/null 2>&1; then
       start_compositor_cmd setsid -w "$@" >> "$logfile" 2>&1 < /dev/null &
     else
@@ -840,7 +884,6 @@ run_compositor() {
     if kill -0 "$pid" 2>/dev/null; then
       log "${name} desktop is running (pid ${pid})"
     fi
-    stop_splash
     watchdog_pid=""
     if [ "$name" = "labwc" ]; then
       wl_sock=""

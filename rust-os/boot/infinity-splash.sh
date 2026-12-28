@@ -4,13 +4,27 @@
 
 # Infinity OS Boot Splash Animator (Plymouth replacement for initramfs & system)
 # POSIX sh compliant - works with busybox ash, dash, and bash.
+# Ready-file handshake: writes ${pidfile}.ready after first frame, removed on cleanup/stop.
+# Fail-safe mode is never silent; no Plymouth dependency.
 
 MODE_CMD=""
 TTY_DEV="${INFINITY_SPLASH_TTY:-/dev/tty0}"
 LOG_FILE="${INFINITY_SPLASH_LOG:-/run/infinity-boot.log}"
 PID_FILE="${INFINITY_SPLASH_PIDFILE:-/run/infinity-splash.pid}"
+READY_FILE="${PID_FILE}.ready"
 FRAME_DELAY="${INFINITY_SPLASH_FRAME_DELAY:-0.1}"
 MAX_FRAMES="${INFINITY_SPLASH_MAX_FRAMES:-0}"
+
+log_msg() {
+    case "${LOG_FILE}" in *"/"*)
+        mkdir -p "${LOG_FILE%/*}" 2>/dev/null
+    esac
+    msg="$1"
+    printf '%s\n' "$msg" >> "$LOG_FILE" 2>/dev/null
+    if [ -c /dev/ttyS0 ]; then
+        printf '%s\n' "$msg" > /dev/ttyS0 2>/dev/null
+    fi
+}
 
 # Parse command line arguments
 if [ $# -ge 1 ]; then
@@ -45,6 +59,7 @@ while [ $# -gt 0 ]; do
             ;;
         --pidfile)
             [ -n "$2" ] && PID_FILE="$2"
+            READY_FILE="${PID_FILE}.ready"
             shift 2
             ;;
         *)
@@ -111,12 +126,14 @@ if [ "$MODE_CMD" = "stop" ]; then
             fi
         fi
         rm -f "$PID_FILE" 2>/dev/null
+        rm -f "$READY_FILE" 2>/dev/null
     fi
     exit 0
 fi
 
-# Fall-safe check for 'run' mode: disabled -> exit 0 quietly
+# Fail-safe check for 'run' mode: disabled -> exit 0 with log
 if ! is_enabled; then
+    log_msg "infinity-splash: disabled: kernel cmdline or TTY not available"
     exit 0
 fi
 
@@ -130,9 +147,13 @@ if [ -f "$PID_FILE" ]; then
         if [ -r "/proc/$old_pid/cmdline" ]; then
             old_cmd=$(cat "/proc/$old_pid/cmdline" 2>/dev/null | tr '\0' ' ')
             case "$old_cmd" in
-                *infinity-splash*) exit 0 ;;
+                *infinity-splash*)
+                    log_msg "infinity-splash: disabled: already running (pid=$old_pid)"
+                    exit 0
+                    ;;
             esac
         else
+            log_msg "infinity-splash: disabled: stale pidfile (pid=$old_pid)"
             exit 0
         fi
     fi
@@ -163,6 +184,7 @@ cleanup() {
             rm -f "$PID_FILE" 2>/dev/null
         fi
     fi
+    rm -f "$READY_FILE" 2>/dev/null
     exit 0
 }
 
@@ -174,9 +196,13 @@ fi
 echo $$ > "$PID_FILE" 2>/dev/null
 
 trap 'cleanup' EXIT INT TERM HUP
+READY_FILE_WRITTEN=0
 
 # Open TTY descriptor on fd 3
-exec 3>"$TTY_DEV" 2>/dev/null || exit 0
+exec 3>"$TTY_DEV" 2>/dev/null || { log_msg "infinity-splash: failed: cannot open TTY $TTY_DEV"; cleanup; exit 0; }
+
+# Trap TTIN/TTOU early in run mode
+trap '' TTIN TTOU
 
 # Determine terminal dimensions
 rows=24
@@ -191,9 +217,16 @@ fi
 case "$rows" in ''|*[!0-9]*) rows=24 ;; esac
 case "$cols" in ''|*[!0-9]*) cols=80 ;; esac
 
-# Fail-safe: fallback to text mode if terminal is too small
-if [ "$cols" -lt 60 ] || [ "$rows" -lt 18 ]; then
-    exit 0
+# Default to 80x25 if size missing/0/invalid
+if [ "$rows" -eq 0 ] || [ "$cols" -eq 0 ]; then
+    rows=25
+    cols=80
+fi
+
+# Compact layout when cols<50 or rows<23, recomputed at layout
+COMPACT=0
+if [ "$cols" -lt 50 ] || [ "$rows" -lt 16 ]; then
+    COMPACT=1
 fi
 
 # Configure TTY raw mode for Esc key detection
@@ -201,7 +234,11 @@ if command -v stty >/dev/null 2>&1 && command -v dd >/dev/null 2>&1; then
     saved_stty=$(stty -g < "$TTY_DEV" 2>/dev/null)
     if stty -echo -icanon min 0 time 1 < "$TTY_DEV" 2>/dev/null; then
         can_poll=1
+    else
+        log_msg "infinity-splash: warning: Esc polling unavailable"
     fi
+else
+    log_msg "infinity-splash: warning: Esc polling unavailable (no stty/dd)"
 fi
 
 # --- 11-row x 47-col Infinity Art Definition ---
@@ -256,36 +293,76 @@ PROG_5="        o      "
 PROG_6="      o        "
 PROG_7="    o          "
 
-# Centering offset calculations
-top_row=$(( (rows - 17) / 2 ))
-[ "$top_row" -lt 1 ] && top_row=1
-left_col=$(( (cols - 47) / 2 + 1 ))
-[ "$left_col" -lt 1 ] && left_col=1
+# Ring animation: 12 positions on a circle (relative offsets from center)
+RING_X_1=0; RING_Y_1=-3
+RING_X_2=3; RING_Y_2=-3
+RING_X_3=5; RING_Y_3=-2
+RING_X_4=6; RING_Y_4=0
+RING_X_5=5; RING_Y_5=2
+RING_X_6=3; RING_Y_6=3
+RING_X_7=0; RING_Y_7=3
+RING_X_8=-3; RING_Y_8=3
+RING_X_9=-5; RING_Y_9=2
+RING_X_10=-6; RING_Y_10=0
+RING_X_11=-5; RING_Y_11=-2
+RING_X_12=-3; RING_Y_12=-3
+RING_LEN=12
+ring_idx=1
 
-title_row=$((top_row + 12))
-title_col=$(( (cols - 21) / 2 + 1 ))
-
-rule_row=$((top_row + 13))
-rule_col=$(( (cols - 29) / 2 + 1 ))
-
-prog_row=$((top_row + 14))
-prog_col=$(( (cols - 15) / 2 + 1 ))
-
-hint_row=$((top_row + 16))
-hint_col=$(( (cols - 31) / 2 + 1 ))
+# Layout calculations
+COMPACT=0
+if [ "$cols" -lt 50 ] || [ "$rows" -lt 23 ]; then
+    COMPACT=1
+fi
+if [ "$COMPACT" -eq 1 ]; then
+    # Compact: title + ring + hint
+    top_row=$(( (rows - 10) / 2 ))
+    [ "$top_row" -lt 1 ] && top_row=1
+    title_row=$((top_row + 1))
+    title_col=$(( (cols - 21) / 2 + 1 ))
+    [ "$title_col" -lt 1 ] && title_col=1
+    ring_row=$((top_row + 5))
+    ring_col=$((cols / 2 + 1))
+    [ "$ring_col" -lt 1 ] && ring_col=1
+    hint_row=$((top_row + 9))
+    hint_col=$(( (cols - 31) / 2 + 1 ))
+    [ "$hint_col" -lt 1 ] && hint_col=1
+else
+    # Full: art + title + ring + hint
+    top_row=$(( (rows - 22) / 2 ))
+    [ "$top_row" -lt 1 ] && top_row=1
+    left_col=$(( (cols - 47) / 2 + 1 ))
+    [ "$left_col" -lt 1 ] && left_col=1
+    title_row=$((top_row + 12))
+    title_col=$(( (cols - 21) / 2 + 1 ))
+    [ "$title_col" -lt 1 ] && title_col=1
+    ring_row=$((top_row + 16))
+    ring_col=$((cols / 2 + 1))
+    [ "$ring_col" -lt 1 ] && ring_col=1
+    hint_row=$((top_row + 21))
+    hint_col=$(( (cols - 31) / 2 + 1 ))
+    [ "$hint_col" -lt 1 ] && hint_col=1
+fi
 
 draw_full_splash() {
     out "${ESC}[40m${ESC}[2J${ESC}[?25l"
-    local r=1 rpos line
-    while [ $r -le 11 ]; do
-        rpos=$((top_row + r - 1))
-        eval "line=\"\$ART_$r\""
-        out "${ESC}[${rpos};${left_col}H${ESC}[34m${line}"
-        r=$((r + 1))
-    done
+    if [ "$COMPACT" -eq 0 ]; then
+        local r=1 rpos line
+        while [ $r -le 11 ]; do
+            rpos=$((top_row + r - 1))
+            eval "line=\"\$ART_$r\""
+            out "${ESC}[${rpos};${left_col}H${ESC}[34m${line}"
+            r=$((r + 1))
+        done
+    fi
     out "${ESC}[${title_row};${title_col}H${ESC}[1;97mI n f i n i t y   O S"
-    out "${ESC}[${rule_row};${rule_col}H${ESC}[34m. . . . . . . . . . . . . . ."
     out "${ESC}[${hint_row};${hint_col}H${ESC}[2;37mPress Esc to show boot messages${ESC}[0m${ESC}[40m"
+    # Write ready file after first draw
+    if [ "$READY_FILE_WRITTEN" -eq 0 ]; then
+        READY_FILE_WRITTEN=1
+        echo $$ > "$READY_FILE" 2>/dev/null
+        log_msg "infinity-splash: started (tty=$TTY_DEV size=${cols}x${rows})"
+    fi
 }
 
 draw_text_view() {
@@ -335,9 +412,64 @@ draw_full_splash
 # Main Animator Loop
 while true; do
     if [ "$MAX_FRAMES" -gt 0 ] && [ "$frame_count" -ge "$MAX_FRAMES" ]; then
+        cleanup
         exit 0
     fi
     frame_count=$((frame_count + 1))
+
+    # Re-check terminal size every 25 frames
+    if [ $((frame_count % 25)) -eq 0 ]; then
+        if command -v stty >/dev/null 2>&1; then
+            sz=$(stty size < "$TTY_DEV" 2>/dev/null)
+            if [ -n "$sz" ]; then
+                new_rows=${sz%% *}
+                new_cols=${sz##* }
+                case "$new_rows" in ''|*[!0-9]*) new_rows=24 ;; esac
+                case "$new_cols" in ''|*[!0-9]*) new_cols=80 ;; esac
+                if [ "$new_rows" -ne "$rows" ] || [ "$new_cols" -ne "$cols" ]; then
+                    rows="$new_rows"
+                    cols="$new_cols"
+                    if [ "$rows" -eq 0 ] || [ "$cols" -eq 0 ]; then
+                        rows=25
+                        cols=80
+                    fi
+                    COMPACT=0
+                    if [ "$cols" -lt 50 ] || [ "$rows" -lt 23 ]; then
+                        COMPACT=1
+                    fi
+                    # Recompute layout
+                    if [ "$COMPACT" -eq 1 ]; then
+                        top_row=$(( (rows - 10) / 2 ))
+                        [ "$top_row" -lt 1 ] && top_row=1
+                        title_row=$((top_row + 1))
+                        title_col=$(( (cols - 21) / 2 + 1 ))
+                        [ "$title_col" -lt 1 ] && title_col=1
+                        ring_row=$((top_row + 5))
+                        ring_col=$((cols / 2 + 1))
+                        [ "$ring_col" -lt 1 ] && ring_col=1
+                        hint_row=$((top_row + 9))
+                        hint_col=$(( (cols - 31) / 2 + 1 ))
+                        [ "$hint_col" -lt 1 ] && hint_col=1
+                    else
+                        top_row=$(( (rows - 22) / 2 ))
+                        [ "$top_row" -lt 1 ] && top_row=1
+                        left_col=$(( (cols - 47) / 2 + 1 ))
+                        [ "$left_col" -lt 1 ] && left_col=1
+                        title_row=$((top_row + 12))
+                        title_col=$(( (cols - 21) / 2 + 1 ))
+                        [ "$title_col" -lt 1 ] && title_col=1
+                        ring_row=$((top_row + 16))
+                        ring_col=$((cols / 2 + 1))
+                        [ "$ring_col" -lt 1 ] && ring_col=1
+                        hint_row=$((top_row + 21))
+                        hint_col=$(( (cols - 31) / 2 + 1 ))
+                        [ "$hint_col" -lt 1 ] && hint_col=1
+                    fi
+                    draw_full_splash
+                fi
+            fi
+        fi
+    fi
 
     # Input Polling & Pacing
     char=""
@@ -381,42 +513,34 @@ while true; do
             draw_full_splash
         fi
 
-        # Update Progress Bar
-        p_idx=$(( (frame_count / 2) % 8 ))
-        eval "p_str=\"\$PROG_$p_idx\""
-        out "${ESC}[${prog_row};${prog_col}H${ESC}[34m[${ESC}[1;36m${p_str}${ESC}[34m]"
-
-        # Calculate trail indices
-        head_i=$path_idx
-        t1_i=$(( (head_i - 2 + path_len) % path_len + 1 ))
-        t2_i=$(( (head_i - 3 + path_len) % path_len + 1 ))
-        t3_i=$(( (head_i - 4 + path_len) % path_len + 1 ))
-        t4_i=$(( (head_i - 5 + path_len) % path_len + 1 ))
-        erase_i=$(( (head_i - 6 + path_len) % path_len + 1 ))
-
-        # Erase trail end (restore original outline character)
-        eval "pt=\"\$P_$erase_i\""; eval "ch=\"\$C_$erase_i\""
-        r=${pt%,*}; c=${pt#*,}
-        out "${ESC}[$((top_row + r - 1));$((left_col + c - 1))H${ESC}[34m${ch}"
-
-        # Draw fading trail
-        eval "pt=\"\$P_$t4_i\""; r=${pt%,*}; c=${pt#*,}
-        out "${ESC}[$((top_row + r - 1));$((left_col + c - 1))H${ESC}[34m."
-
-        eval "pt=\"\$P_$t3_i\""; r=${pt%,*}; c=${pt#*,}
-        out "${ESC}[$((top_row + r - 1));$((left_col + c - 1))H${ESC}[1;34m."
-
-        eval "pt=\"\$P_$t2_i\""; r=${pt%,*}; c=${pt#*,}
-        out "${ESC}[$((top_row + r - 1));$((left_col + c - 1))H${ESC}[36mo"
-
-        eval "pt=\"\$P_$t1_i\""; r=${pt%,*}; c=${pt#*,}
-        out "${ESC}[$((top_row + r - 1));$((left_col + c - 1))H${ESC}[1;36mo"
-
-        # Draw shine head
-        eval "pt=\"\$P_$head_i\""; r=${pt%,*}; c=${pt#*,}
-        out "${ESC}[$((top_row + r - 1));$((left_col + c - 1))H${ESC}[1;97m*"
-
-        path_idx=$(( (path_idx % path_len) + 1 ))
+        # Ring animation: bright head + fading trail
+        ring_idx=$(( (ring_idx % RING_LEN) + 1 ))
+        # Clear previous ring positions (dim)
+        i=1
+        while [ $i -le $RING_LEN ]; do
+            if [ $i -ne $ring_idx ]; then
+                eval "x=\$RING_X_$i"
+                eval "y=\$RING_Y_$i"
+                out "${ESC}[$((ring_row + y));$((ring_col + x))H${ESC}[2;34m."
+            fi
+            i=$((i + 1))
+        done
+        # Draw trail (last 3 positions)
+        for t in 1 2 3; do
+            ti=$(( (ring_idx - t + RING_LEN) % RING_LEN + 1 ))
+            eval "x=\$RING_X_$ti"
+            eval "y=\$RING_Y_$ti"
+            case $t in
+                1) sgr="1;36" char="o" ;;
+                2) sgr="36" char="o" ;;
+                3) sgr="34" char="." ;;
+            esac
+            out "${ESC}[$((ring_row + y));$((ring_col + x))H${ESC}[${sgr}m${char}"
+        done
+        # Draw head (bright)
+        eval "x=\$RING_X_$ring_idx"
+        eval "y=\$RING_Y_$ring_idx"
+        out "${ESC}[$((ring_row + y));$((ring_col + x))H${ESC}[1;97m*"
     else
         # Text view mode: refresh timer
         refresh_timer=$((refresh_timer + 1))

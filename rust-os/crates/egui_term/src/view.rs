@@ -167,6 +167,7 @@ impl<'a> TerminalView<'a> {
                 egui::Event::Text(_)
                 | egui::Event::Key { .. }
                 | egui::Event::Copy
+                | egui::Event::Cut
                 | egui::Event::Paste(_) => {
                     input_actions.push(process_keyboard_event(
                         event,
@@ -343,12 +344,26 @@ fn process_keyboard_event(
         egui::Event::Text(text) => {
             process_text_event(&text, modifiers, backend, bindings_layout)
         },
-        egui::Event::Paste(text) => InputAction::BackendCall(
-            BackendCommand::Write(text.as_bytes().to_vec()),
-        ),
+        egui::Event::Paste(text) => {
+            if modifiers.shift {
+                InputAction::BackendCall(BackendCommand::Write(
+                    text.as_bytes().to_vec(),
+                ))
+            } else {
+                InputAction::BackendCall(BackendCommand::Write(vec![0x16]))
+            }
+        },
         egui::Event::Copy => {
-            let content = backend.selectable_content();
-            InputAction::WriteToClipboard(content)
+            if modifiers.shift {
+                let content = backend.selectable_content();
+                InputAction::WriteToClipboard(content)
+            } else {
+                // PTY ISIG SIGINT fg pgrp
+                InputAction::BackendCall(BackendCommand::Write(vec![3]))
+            }
+        },
+        egui::Event::Cut => {
+            InputAction::BackendCall(BackendCommand::Write(vec![0x18]))
         },
         egui::Event::Key {
             key,
@@ -419,6 +434,10 @@ fn process_keyboard_key(
         BindingAction::Esc(seq) => InputAction::BackendCall(
             BackendCommand::Write(seq.as_bytes().to_vec()),
         ),
+        BindingAction::Copy => {
+            InputAction::WriteToClipboard(backend.selectable_content())
+        },
+        BindingAction::Paste => InputAction::Ignore, // Handled by egui::Event::Paste
         _ => InputAction::Ignore,
     }
 }

@@ -200,6 +200,36 @@ pub fn launch_files(path: &str) -> bool {
     spawn_detached(&mut c, "Infinity File Manager")
 }
 
+/// Open the Infinity Terminal in a given folder.
+pub fn launch_terminal_in(dir: &str) -> bool {
+    let target: String = if std::path::Path::new(dir).is_dir() {
+        dir.to_string()
+    } else {
+        crate::system::home_dir()
+    };
+    let mut c = Command::new("infinity-terminal");
+    c.env("INFINITY_TERMINAL_CWD", &target);
+    c.current_dir(&target);
+    spawn_detached(&mut c, "Infinity Terminal")
+}
+
+/// Open a path with the appropriate application (file manager, desktop file, or xdg-open).
+pub fn launch_path(path: &str) -> bool {
+    if std::path::Path::new(path).is_dir() {
+        return launch_files(path);
+    }
+    let mut c = if path.ends_with(".desktop") {
+        let mut cmd = Command::new("gio");
+        cmd.args(["launch", path]);
+        cmd
+    } else {
+        let mut cmd = Command::new("xdg-open");
+        cmd.arg(path);
+        cmd
+    };
+    spawn_detached(&mut c, path)
+}
+
 /// Open Infinity Settings on a given page (for example "--personalization").
 pub fn launch_settings_page(page: &str) -> bool {
     let mut c = Command::new("infinity-settings");
@@ -848,8 +878,19 @@ fn run_power(mode: &str) {
 
 /// Pixel size that gives a sharp texture for a logical icon rectangle.
 pub fn icon_px(ctx: &egui::Context, rect: Rect) -> u32 {
-    let px = rect.width().max(rect.height()) * ctx.pixels_per_point();
+    let ppp = ctx.pixels_per_point();
+    let px = rect.width().max(rect.height()) * ppp;
     (px.round() as u32).clamp(16, 512)
+}
+
+/// Snap a logical rectangle to the physical pixel grid for crisp icon rendering.
+pub fn snap_rect_to_pixels(ctx: &egui::Context, rect: Rect) -> Rect {
+    let ppp = ctx.pixels_per_point();
+    if ppp <= 0.0 {
+        return rect;
+    }
+    Rect::from_min_max(Pos2::new((rect.min.x * ppp).round() / ppp, (rect.min.y * ppp).round() / ppp),
+                       Pos2::new((rect.max.x * ppp).round() / ppp, (rect.max.y * ppp).round() / ppp))
 }
 
 /// Match an open window (from the Wayland protocol) to a pinned taskbar app.
@@ -906,6 +947,7 @@ pub fn paint_label_shadow(p: &Painter, pos: Pos2, text: &str, font: FontId, colo
 /// Draw an app icon. Uses the pre-sized sharp texture when one exists,
 /// otherwise a crisp vector glyph (installer, generic windows).
 pub fn paint_icon(ui: &Ui, rect: Rect, tex: Option<&TextureHandle>, kind: IconKind) {
+    let rect = snap_rect_to_pixels(ui.ctx(), rect);
     if let Some(tex) = tex {
         ui.painter().image(
             tex.id(),

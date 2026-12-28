@@ -251,6 +251,7 @@ pub fn segmented_choice(
         for (id, label) in options {
             let selected = value.as_str() == *id;
             let (rect, resp) = ui.allocate_exact_size(egui::vec2(92.0, 30.0), egui::Sense::click());
+            resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, *label));
             let p = ui.painter();
             let fill = if selected {
                 ACCENT_BLUE
@@ -281,6 +282,9 @@ pub fn segmented_choice(
                 egui::FontId::proportional(12.5),
                 if selected { Color32::WHITE } else { pal.text },
             );
+            if resp.has_focus() {
+                p.rect_stroke(rect.shrink(1.0), Rounding::same(7.0), Stroke::new(2.0, ACCENT_BLUE));
+            }
             if resp.clicked() && !selected {
                 *value = (*id).to_string();
                 changed = true;
@@ -494,7 +498,7 @@ impl SettingsApp {
         app
     }
 
-    fn save_config(&mut self) {
+    fn save_config(&mut self) -> bool {
         let mut cfg = self.config.clone();
         cfg.insert("wallpaper".into(), self.wallpaper.clone());
         cfg.insert("accent".into(), self.accent.clone());
@@ -534,8 +538,12 @@ impl SettingsApp {
                         self.camera, self.microphone, self.location
                     ),
                 );
+                true
             }
-            Err(e) => self.status = format!("Could not save settings: {e}"),
+            Err(e) => {
+                self.status = format!("Could not save settings: {e}");
+                false
+            }
         }
     }
 
@@ -781,8 +789,18 @@ impl SettingsApp {
         } else {
             ("#181B24", "#11141C", "#E6ECF5", "#8A94A8", "#2A3044", "#242A3A")
         };
+        let menus_light = match self.component_themes.get("theme_menus").map(|s| s.as_str()) {
+            Some("light") => true,
+            Some("dark") => false,
+            _ => light,
+        };
+        let (menu_bg, menu_text, menu_hover, menu_border) = if menus_light {
+            ("#F7F8FC", "#1B2230", "#DCE3F0", "#C5CEDD")
+        } else {
+            ("#181B24", "#E6ECF5", "#2A3044", "#242A3A")
+        };
         let themerc = format!(
-            "border.width: 1\nwindow.active.border.color: {accent}\nwindow.inactive.border.color: {border}\nwindow.active.indicator.toggled-keybind.color: {accent}\nwindow.*.title.bg: Solid\nwindow.active.title.bg.color: {title_bg}\nwindow.inactive.title.bg.color: {inactive_bg}\nwindow.active.label.text.color: {text}\nwindow.inactive.label.text.color: {dim}\nwindow.label.text.justify: center\nwindow.button.width: 28\nwindow.button.height: 28\nwindow.button.spacing: 2\nwindow.button.hover.bg.color: {hover}\nwindow.button.hover.bg.corner-radius: 6\nwindow.active.button.unpressed.image.color: {text}\nwindow.inactive.button.unpressed.image.color: {dim}\nmenu.border.width: 1\nmenu.border.color: {border}\nmenu.items.bg.color: {title_bg}\nmenu.items.text.color: {text}\nmenu.items.active.bg.color: {hover}\nmenu.items.active.text.color: {text}\nmenu.title.bg.color: {title_bg}\nmenu.title.text.color: {text}\nmenu.separator.color: {border}\nosd.bg.color: {title_bg}\nosd.border.color: {accent}\nosd.border.width: 1\nosd.label.text.color: {text}\nosd.window-switcher.style-classic.width: 520\nosd.window-switcher.style-classic.item.active.bg.color: {hover}\nosd.window-switcher.style-classic.item.active.border.color: {accent}\nsnapping.overlay.region.border.width: 2\nsnapping.overlay.edge.border.width: 2\nsnapping.overlay.region.border.color: {accent}\nsnapping.overlay.edge.border.color: {accent}\nsnapping.overlay.region.bg.color: {accent}33\nsnapping.overlay.edge.bg.color: {accent}33\n"
+            "border.width: 1\nwindow.active.border.color: {accent}\nwindow.inactive.border.color: {border}\nwindow.active.indicator.toggled-keybind.color: {accent}\nwindow.*.title.bg: Solid\nwindow.active.title.bg.color: {title_bg}\nwindow.inactive.title.bg.color: {inactive_bg}\nwindow.active.label.text.color: {text}\nwindow.inactive.label.text.color: {dim}\nwindow.label.text.justify: center\nwindow.button.width: 28\nwindow.button.height: 28\nwindow.button.spacing: 2\nwindow.button.hover.bg.color: {hover}\nwindow.button.hover.bg.corner-radius: 6\nwindow.active.button.unpressed.image.color: {text}\nwindow.inactive.button.unpressed.image.color: {dim}\nmenu.border.width: 1\nmenu.border.color: {menu_border}\nmenu.items.bg.color: {menu_bg}\nmenu.items.text.color: {menu_text}\nmenu.items.active.bg.color: {menu_hover}\nmenu.items.active.text.color: {menu_text}\nmenu.title.bg.color: {menu_bg}\nmenu.title.text.color: {menu_text}\nmenu.separator.color: {menu_border}\nosd.bg.color: {title_bg}\nosd.border.color: {accent}\nosd.border.width: 1\nosd.label.text.color: {text}\nosd.window-switcher.style-classic.width: 520\nosd.window-switcher.style-classic.item.active.bg.color: {hover}\nosd.window-switcher.style-classic.item.active.border.color: {accent}\nsnapping.overlay.region.border.width: 2\nsnapping.overlay.edge.border.width: 2\nsnapping.overlay.region.border.color: {accent}\nsnapping.overlay.edge.border.color: {accent}\nsnapping.overlay.region.bg.color: {accent}33\nsnapping.overlay.edge.bg.color: {accent}33\n"
         );
         let cfg_dir = format!("{}/.config/labwc", home_dir().display());
         let _ = write_file(&format!("{cfg_dir}/themerc-override"), &themerc);
@@ -1680,24 +1698,35 @@ impl SettingsApp {
         });
         if let Some(key) = changed_key {
             self.component_themes = themes;
-            self.save_config();
-            if key == "theme_settings" {
-                let light = resolve_light(&self.config, "theme_settings");
-                apply_theme_light(ui.ctx(), light);
-            }
-            if let Some((_, label, _)) = COMPONENT_THEMES.iter().find(|(k, _, _)| *k == key) {
-                self.status = format!("{label} theme saved");
+            if self.save_config() {
+                if key == "theme_settings" {
+                    let light = resolve_light(&self.config, "theme_settings");
+                    apply_theme_light(ui.ctx(), light);
+                } else if key == "theme_menus" {
+                    self.apply_theme_system();
+                }
+                if let Some((_, label, _)) = COMPONENT_THEMES.iter().find(|(k, _, _)| *k == key) {
+                    self.status = format!("{label} theme saved");
+                }
             }
         }
         if new_taskbar_style != self.taskbar_style {
+            let old_style = self.taskbar_style.clone();
             self.taskbar_style = new_taskbar_style;
-            self.save_config();
-            self.status = "Taskbar style saved".to_string();
+            if self.save_config() {
+                self.status = "Taskbar style saved".to_string();
+            } else {
+                self.taskbar_style = old_style;
+            }
         }
         if new_search != self.search_visible {
+            let old_search = self.search_visible;
             self.search_visible = new_search;
-            self.save_config();
-            self.status = "Search visibility saved".to_string();
+            if self.save_config() {
+                self.status = "Search visibility saved".to_string();
+            } else {
+                self.search_visible = old_search;
+            }
         }
         card(ui, "Desktop icons and taskbar", |ui| {
             ui.label("The desktop uses a Windows 11 layout: centered or left taskbar, rounded windows, Start menu, quick settings, window buttons and desktop context menu. Right-click empty taskbar space for Light/Dark theme, alignment and pin/unpin options; Mode and Taskbar above do the same from Settings.");

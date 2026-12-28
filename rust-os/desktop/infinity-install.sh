@@ -554,6 +554,11 @@ for rel in hooks/infinity-splash scripts/init-top/infinity-splash scripts/init-b
   fi
 done
 
+# No Plymouth used; verify custom infinity-splash binary is present
+if [ ! -x "$TARGET/usr/bin/infinity-splash" ]; then
+  log "Warning: /usr/bin/infinity-splash is missing or not executable in target rootfs"
+fi
+
 grub_file="$TARGET/etc/default/grub"
 if [ -f "$grub_file" ] && grep -q '^GRUB_CMDLINE_LINUX_DEFAULT=' "$grub_file" 2>/dev/null; then
   raw_val=$(sed -n 's/^GRUB_CMDLINE_LINUX_DEFAULT=//p' "$grub_file" | head -n1)
@@ -566,15 +571,16 @@ if [ -f "$grub_file" ] && grep -q '^GRUB_CMDLINE_LINUX_DEFAULT=' "$grub_file" 2>
       case " $val " in *" quiet "*) ;; *) val="${val:+$val }quiet" ;; esac
       case " $val " in *" splash "*) ;; *) val="${val:+$val }splash" ;; esac
       case " $val " in *" loglevel=4 "*) ;; *) val="${val:+$val }loglevel=4" ;; esac
+      case " $val " in *" consoleblank=0 "*) ;; *) val="${val:+$val }consoleblank=0" ;; esac
       val=$(echo "$val" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
       sed -i "s|^GRUB_CMDLINE_LINUX_DEFAULT=.*|GRUB_CMDLINE_LINUX_DEFAULT=\"$val\"|" "$grub_file" 2>/dev/null || true
       ;;
   esac
 elif [ -f "$grub_file" ]; then
-  echo 'GRUB_CMDLINE_LINUX_DEFAULT="quiet splash loglevel=4"' >> "$grub_file" 2>/dev/null || true
+  echo 'GRUB_CMDLINE_LINUX_DEFAULT="quiet splash loglevel=4 consoleblank=0"' >> "$grub_file" 2>/dev/null || true
 else
   mkdir -p "$TARGET/etc/default" 2>/dev/null || true
-  echo 'GRUB_CMDLINE_LINUX_DEFAULT="quiet splash loglevel=4"' > "$grub_file" 2>/dev/null || true
+  echo 'GRUB_CMDLINE_LINUX_DEFAULT="quiet splash loglevel=4 consoleblank=0"' > "$grub_file" 2>/dev/null || true
 fi
 
 if ! chroot "$TARGET" sh -c 'command -v update-initramfs >/dev/null 2>&1'; then

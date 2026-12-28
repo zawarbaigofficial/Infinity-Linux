@@ -7,7 +7,7 @@
   ~/.config/labwc/rc.xml. Defaults: 1366x768, taskbar height 56 px.
 
   Layout:
-    * infinity-desktop  fullscreen background + shortcuts, always-on-bottom
+    * infinity-desktop  background + shortcuts, height excludes taskbar, always-on-bottom
     * infinity-taskbar  bottom strip pinned by <margin>, always-on-top
     * infinity-start / -quick / -network / -windowmenu / -windowpick / -toast /
       -drives popup windows positioned above the taskbar, always-on-top
@@ -19,12 +19,13 @@
 -->
 <labwc_config>
   <!--
-    NOTE on matchOnce="yes":
-    labwc rule actions such as ToggleAlwaysOnTop and ToggleOmnipresent are
-    toggles. Without matchOnce="yes", when labwc reconfigures (e.g. after
-    infinity-settings runs `labwc (reconfigure)`), rules re-apply and toggle
-    the states OFF, causing the taskbar and desktop layers to drop behind
-    windows. matchOnce="yes" ensures actions apply only on first window match.
+    NEVER use matchOnce for shell windows: labwc docs say matchOnce=true
+    applies a rule only to the FIRST instance, so a watchdog-restarted
+    taskbar and every later popup would get no MoveTo/ResizeTo,
+    always-on-top or omnipresent - the root cause of the taskbar
+    disappearing behind app windows. Window rules apply when a window
+    opens, not on reconfigure, so the Toggle* actions below are safe
+    without matchOnce and every instance is pinned the same way.
   -->
   <core>
     <!-- Server-side titlebars, so every app window gets minimize, maximize
@@ -155,21 +156,21 @@
 
     <!-- Desktop background: fullscreen, borderless, always below every app
          window. It never takes focus away from applications. -->
-    <windowRule identifier="infinity-desktop" matchOnce="yes">
+    <windowRule identifier="infinity-desktop">
       <serverDecoration>no</serverDecoration>
       <skipTaskbar>yes</skipTaskbar>
       <skipWindowSwitcher>yes</skipWindowSwitcher>
       <ignoreFocusRequest>yes</ignoreFocusRequest>
       <fixedPosition>yes</fixedPosition>
       <action name="MoveTo" x="0" y="0" />
-      <action name="ResizeTo" width="@SCREEN_W@" height="@SCREEN_H@" />
+      <action name="ResizeTo" width="@SCREEN_W@" height="@DESKTOP_H@" />
       <action name="ToggleAlwaysOnBottom" />
       <action name="ToggleOmnipresent" />
     </windowRule>
 
     <!-- Taskbar: pinned to the bottom strip reserved by <margin>, always on
          top of app windows. -->
-    <windowRule identifier="infinity-taskbar" matchOnce="yes">
+    <windowRule identifier="infinity-taskbar">
       <serverDecoration>no</serverDecoration>
       <skipTaskbar>yes</skipTaskbar>
       <skipWindowSwitcher>yes</skipWindowSwitcher>
@@ -179,10 +180,11 @@
       <action name="ResizeTo" width="@SCREEN_W@" height="@TASKBAR_H@" />
       <action name="ToggleAlwaysOnTop" />
       <action name="ToggleOmnipresent" />
+      <action name="Raise" />
     </windowRule>
 
     <!-- Start menu: centred above the taskbar. -->
-    <windowRule identifier="infinity-start" matchOnce="yes">
+    <windowRule identifier="infinity-start">
       <serverDecoration>no</serverDecoration>
       <skipTaskbar>yes</skipTaskbar>
       <skipWindowSwitcher>yes</skipWindowSwitcher>
@@ -194,7 +196,7 @@
     </windowRule>
 
     <!-- Quick settings panel: right side above the taskbar. -->
-    <windowRule identifier="infinity-quick" matchOnce="yes">
+    <windowRule identifier="infinity-quick">
       <serverDecoration>no</serverDecoration>
       <skipTaskbar>yes</skipTaskbar>
       <skipWindowSwitcher>yes</skipWindowSwitcher>
@@ -206,7 +208,7 @@
     </windowRule>
 
     <!-- Network & Wi-Fi panel: right side above the taskbar. -->
-    <windowRule identifier="infinity-network" matchOnce="yes">
+    <windowRule identifier="infinity-network">
       <serverDecoration>no</serverDecoration>
       <skipTaskbar>yes</skipTaskbar>
       <skipWindowSwitcher>yes</skipWindowSwitcher>
@@ -218,7 +220,7 @@
     </windowRule>
 
     <!-- Taskbar app / window context menu: bottom left above the taskbar. -->
-    <windowRule identifier="infinity-windowmenu" matchOnce="yes">
+    <windowRule identifier="infinity-windowmenu">
       <serverDecoration>no</serverDecoration>
       <skipTaskbar>yes</skipTaskbar>
       <skipWindowSwitcher>yes</skipWindowSwitcher>
@@ -230,7 +232,7 @@
     </windowRule>
 
     <!-- Grouped-icon window picker: bottom left above the taskbar. -->
-    <windowRule identifier="infinity-windowpick" matchOnce="yes">
+    <windowRule identifier="infinity-windowpick">
       <serverDecoration>no</serverDecoration>
       <skipTaskbar>yes</skipTaskbar>
       <skipWindowSwitcher>yes</skipWindowSwitcher>
@@ -242,7 +244,7 @@
     </windowRule>
 
     <!-- Notification toast: bottom right above the taskbar, no focus steal. -->
-    <windowRule identifier="infinity-toast" matchOnce="yes">
+    <windowRule identifier="infinity-toast">
       <serverDecoration>no</serverDecoration>
       <skipTaskbar>yes</skipTaskbar>
       <skipWindowSwitcher>yes</skipWindowSwitcher>
@@ -255,7 +257,7 @@
     </windowRule>
 
     <!-- PolicyKit authentication dialog: centred above apps, always on top. -->
-    <windowRule identifier="infinity-polkit-agent" matchOnce="yes">
+    <windowRule identifier="infinity-polkit-agent">
       <serverDecoration>yes</serverDecoration>
       <skipTaskbar>yes</skipTaskbar>
       <skipWindowSwitcher>yes</skipWindowSwitcher>
@@ -267,7 +269,7 @@
     </windowRule>
 
     <!-- "This PC" disk list: centred above the taskbar. -->
-    <windowRule identifier="infinity-drives" matchOnce="yes">
+    <windowRule identifier="infinity-drives">
       <serverDecoration>no</serverDecoration>
       <skipTaskbar>yes</skipTaskbar>
       <skipWindowSwitcher>yes</skipWindowSwitcher>

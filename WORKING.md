@@ -115,6 +115,73 @@ Rules:
 
 ## Work log
 
+### 2026-12-28 — Boot animation fix (splash actually shows live + installed)
+- **Agent:** InfinityLinuxManager subagent (code by free API-key agents: Gemini gemini-3.5-flash/flash-lite, NaraRouter mistral-medium-free; reviewed/applied/tested by subagent, not pushed)
+- **Commit:** pending (boot-work copy, staged mega-fix preserved)
+- **Changed:** diagnosis: splash silently exited on 0x0/small tty size before fbcon/DRM, callers kill-0 after 0.2s then suppressed tty0+printk forever, no ready handshake, display modules loaded after splash, rm/setsid missing in live initramfs, session stopped splash 3s after labwc launch, installed init-top/init-bottom silent paths. Fix: default 80x25 + compact layout instead of exit, size re-check, ready file after first frame, callers wait for ready and fail-safe to visible text + restore printk, modules (drm/simpledrm/i915/...) before splash, setsid launch, Esc toggle kept, centred Infinity icon + name + circular revolving ring, stop before switch_root (live) / init-bottom (installed) / before compositor (session), consoleblank=0 Limine+GRUB, no Plymouth, serial ttyS0 markers preserved.
+- **Files:** rust-os/boot/infinity-splash.sh, rust-os/boot/initramfs-init.sh, rust-os/boot/limine.conf, rust-os/boot/initramfs-tools/hooks/infinity-splash, rust-os/boot/initramfs-tools/scripts/init-top/infinity-splash, rust-os/boot/initramfs-tools/scripts/init-bottom/infinity-splash, rust-os/desktop/infinity-session.sh, rust-os/desktop/infinity-install.sh, build-live-iso.sh, WORKING.md
+- **Checked:** sh -n all POSIX scripts, bash -n build+installer, PTY sim: 0x0 dummy VT now draws full splash+ready, 80x25 full, 40x10 compact, Esc to text and back, disabled cmdline logs+exits, stop removes pid/ready, prereqs exit 0, ANSI snapshot layout centred
+- **Not checked:** real hardware live/installed boot, QEMU/CI ISO build, fbcon takeover timing, Esc on real keyboard
+- **Next:** parent review, merge with staged mega-fix, push, CI QEMU serial check, Baig hardware screenshots live+installed
+
+### 2026-12-28 — Mega-fix integration (taskbar, network, desktop/terminal, files, polish)
+- **Agent:** InfinityLinuxManager integrator (code by free API-key agents + Freebuff; integrator merged/reviewed/tested/pushed only)
+- **Commit:** pending
+- **Changed:** Merged the five worker rounds below into one tree. Desktop reconciliation: custom DeskItems (remove/add/drag/resize, desktop_icons.conf) are canonical; ~/Desktop files sync in as items (new files appear, deleted Desktop-path items prune), templates create via the atomic files-agent path and add an icon, terminal-here covers target folder/file-parent/Trash/Desktop, light menus kept. Polish: Settings focus rings, live menu theme, Start icon decode fix, terminal-here. Login/boot round was blocked with no changes and is excluded pending Baig approval.
+- **Files:** see worker entries below
+- **Checked:** see integration report (cargo check/test, rc.xml parse, shell syntax)
+- **Not checked:** real hardware (taskbar/pill/Start drag, Wi-Fi connect, desktop drag/resize, templates, USB automount, light menus)
+- **Next:** Baig hardware test of the new ISO; login/boot round after approval.
+
+### 2026-12-28 — Taskbar disappearing root-cause fix, floating smooth pill, expandable Start, drag reorder
+- **Agent:** InfinityLinuxManager subagent (code by free Gemini gemini-3-flash-preview; reviewed/applied/tested by agent)
+- **Commit:** pending (uncommitted in isolated clone, not pushed)
+- **Changed:** Removed `matchOnce="yes"` from all shell window rules (labwc docs: matchOnce applies only to the FIRST instance, so watchdog-restarted taskbar and later popups got no pinning/always-on-top/omnipresent — taskbar disappeared behind apps); desktop window height now excludes taskbar strip (`@DESKTOP_H@`); taskbar rule adds Raise; transparent eframe clear colour for all panel windows so smooth pill sides are truly transparent; smooth pill 16x7 margins radius 21 with layout inside pill; expandable Start menu (Expand/Collapse, 536x486 <-> 760x640, 4 <-> 6 columns, persisted `start_menu_expanded`, always-expanded transparent window, card drawn bottom-centre); drag-to-reorder pinned taskbar icons persisted to pinned.conf; heartbeat includes pid.
+- **Files:** `rust-os/desktop/labwc/rc.xml`, `rust-os/desktop/infinity-session.sh`, `rust-os/crates/infinity-desktop/src/bin/infinity-panel.rs`, `rust-os/crates/infinity-desktop/src/system.rs`, `WORKING.md`
+- **Checked:** cargo check --workspace PASS (2 warnings: deprecated allocate_ui_at_rect, pre-existing ToastApp accent), rc.xml parse + placeholder/rule simulation PASS, sh -n session PASS, drag-reorder formula simulation PASS.
+- **Not checked:** real hardware/labwc runtime, visual pill, drag feel, Start resize anchoring.
+- **Next:** Baig hardware test: open/maximize apps, restart panel, toggle smooth, expand Start, drag pinned icons.
+
+### 2026-12-28 — Fix Wi-Fi connection UI and nmcli integration
+- **Agent:** mistral-medium-free via NaraRouter (Baig free key)
+- **Commit:** `pending`
+- **Changed:** Layout, selection retention, autofocus, Enter/Escape handling, password validation, nmcli profile management, security UI, tray/quick panel icons, Ethernet labels, and secret handling.
+- **Files:** `network.rs`, `infinity-panel.rs`
+- **Checked:** `cargo check -p infinity-desktop` passes; unit tests for parsing, validation, and redaction.
+- **Not checked:** Real Wi-Fi hardware, visual layout, enterprise AP, `nmcli --ask` stdin prompt on live ISO.
+- **Next:** Baig hardware test: screenshot + connect secured AP, wrong password retry, forget.
+
+### 2026-12-28 — Desktop Interaction, Terminal Keybinds, and Icon Refinement
+
+* **Agent:** InfinityLinuxManager (Gemini Flash-lite/Flash)
+* **Commit pending:** Yes
+* **Changed:** Resolved issues #2, #4 (desktop), #11, and light right-click menus. Implemented "Open Terminal here" via `INFINITY_TERMINAL_CWD` and `BackendSettings`. Fixed `Ctrl+C/V/X/U` input handling by distinguishing `egui-winit` Copy events from manual keybindings. Integrated desktop icon persistence (`desktop_icons.conf`), drag/resize handles, and configuration migration. Corrected `infinity-terminal.png` transparency/premultiplication and added it to `hicolor` paths.
+* **Files:**
+    * build-live-iso.sh
+    * rust-os/crates/egui_term/src/backend/mod.rs
+    * rust-os/crates/egui_term/src/backend/settings.rs
+    * rust-os/crates/egui_term/src/bindings.rs
+    * rust-os/crates/egui_term/src/view.rs
+    * rust-os/crates/infinity-desktop/assets/infinity-terminal.png
+    * rust-os/crates/infinity-desktop/src/apps.rs
+    * rust-os/crates/infinity-desktop/src/icons.rs
+    * rust-os/crates/infinity-desktop/src/main.rs
+    * rust-os/crates/infinity-desktop/src/terminal.rs
+    * rust-os/crates/infinity-desktop/src/theme.rs
+    * WORKING.md
+* **Checked:** `cargo check workspace`, `cargo test egui_term` (8), `cargo test infinity-desktop` (4+1), `bash -n`, icon pixel statistics.
+* **Not checked:** Hardware UI integration, Wayland scaling behavior, visual aesthetics of light menus, and fine-tuning drag-and-drop tactile feel.
+* **Next:** Finalize Wayland display scaling, implement multi-monitor drag support, and perform full-system integration test on live ISO.
+
+### 2026-12-28 — desktop polish, templates, terminal-here, gvfs volume monitor and file manager icon
+- **Agent:** Freebuff / Gemini (via InfinityLinuxManager)
+- **Commit:** `pending`
+- **Changed:** Added gvfs and gvfs-backends to core rootfs packages for robust udisks2 volume monitoring. Seeded live user home with full XDG directories and standard templates (Text, Markdown, HTML, Shell Script). Added desktop context menu / file manager "Open Terminal Here" integration. Fixed file manager icon pipeline with rsvg-convert fallback to bundled shining-blue assets/files.png. Added IconKind::Files preference mapping.
+- **Files:** `build-live-iso.sh`, `crates/infinity-desktop/src/main.rs`, `crates/infinity-desktop/src/theme.rs`, `crates/infinity-desktop/src/icons.rs`, `crates/infinity-desktop/src/bin/infinity-terminal.rs`, `crates/infinity-desktop/assets/files.png`, `WORKING.md`
+- **Checked:** Reviewer to run `cargo test` and `sh -n` (do not claim pass).
+- **Not checked:** Hardware USB boot or live ISO execution.
+- **Next:** Build the live ISO and test on target hardware / VM.
+
 ### 2026-12-27 — Shining-blue File Manager icon end-to-end
 - **Agent:** OSBuilder (free model glm-5.3-flash-free via NaraRouter designed/wrote; OSBuilder reviewed/applied/tested)
 - **Commit:** uncommitted; follow-up push after CI run 60

@@ -151,6 +151,7 @@ impl TerminalBackend {
     ) -> Result<Self> {
         let pty_config = tty::Options {
             shell: Some(tty::Shell::new(settings.shell, vec![])),
+            working_directory: settings.working_directory,
             ..tty::Options::default()
         };
         let mut config = term::Config::default();
@@ -574,5 +575,30 @@ pub struct EventProxy(mpsc::Sender<Event>);
 impl EventListener for EventProxy {
     fn send_event(&self, event: Event) {
         let _ = self.0.send(event.clone());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc::channel;
+    #[test]
+    fn test_pty_sigint_ctrl_c() {
+        let (tx, _rx) = channel();
+        let mut backend = TerminalBackend::new(99, egui::Context::default(), tx, BackendSettings { shell: "/bin/sh".into(), working_directory: None }).unwrap();
+        backend.process_command(BackendCommand::Write(b"sleep 30\n".to_vec()));
+        std::thread::sleep(std::time::Duration::from_millis(700));
+        backend.process_command(BackendCommand::Write(vec![3]));
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        backend.process_command(BackendCommand::Write(b"echo INFINITY_CTRL_C_$((40+2))\n".to_vec()));
+        let start = std::time::Instant::now();
+        let mut found = false;
+        while start.elapsed() < std::time::Duration::from_secs(5) {
+            backend.sync();
+            let text: String = backend.last_content().grid.display_iter().map(|c| c.c).collect();
+            if text.contains("INFINITY_CTRL_C_42") { found = true; break; }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(found);
     }
 }

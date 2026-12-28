@@ -12,19 +12,20 @@
 #![allow(float_literal_f32_fallback)]
 
 use infinity_desktop::apps::{
-    app_entry, app_from_slug, app_slug, icon_px, launch_external, launch_settings_page,
-    paint_icon, AppEntry, AppId, DESKTOP_APPS, TASKBAR_H,
+    app_entry, app_from_slug_any, app_slug, icon_px, launch_desktop_app, launch_external,
+    launch_path, launch_settings_page, launch_terminal_in, paint_icon, scan_desktop_apps,
+    AppId, DesktopApp as InstalledApp, DESKTOP_APPS, TASKBAR_H,
 };
-use infinity_desktop::icons::{self, IconSet};
+use infinity_desktop::icons::{self, IconKind, IconSet};
 use infinity_desktop::system::{self, DesktopPrefs};
 use infinity_desktop::theme;
 use infinity_desktop::log as app_log;
 
 use std::fs;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use eframe::egui::{
-    self, Color32, FontId, Pos2, Rect, RichText, Rounding, Stroke, Vec2,
+    self, Color32, FontId, Pos2, Rect, Rounding, Stroke, Vec2,
 };
 
 /// Log to stdout and the serial console so QEMU/CI can see desktop state.
@@ -100,105 +101,188 @@ fn draw_menu_icon(painter: &egui::Painter, center: Pos2, kind: &str, color: Colo
     }
 }
 
-fn icon_order_file() -> String {
-    format!(
-        "{}/.config/infinity-desktop/desktop_order.conf",
-        system::home_dir()
-    )
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MenuSection {
+    Main,
+    AddApp,
+    AddPath,
+    IconSize,
 }
 
-fn load_icon_order() -> Vec<AppId> {
+#[derive(Clone)]
+struct DeskItem {
+    key: String,
+    x: f32,
+    y: f32,
+    size: f32,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum ItemIcon {
+    Kind(IconKind),
+    Name(String),
+}
+
+fn items_file() -> String {
+    format!("{}/.config/infinity-desktop/desktop_icons.conf", system::home_dir())
+}
+
+fn escape_key(s: &str) -> String {
+    s.replace('%', "%25").replace('\t', "%09").replace('\n', "%0A")
+}
+
+fn unescape_key(s: &str) -> String {
+    s.replace("%0A", "\n").replace("%09", "\t").replace("%25", "%")
+}
+
+fn format_items(items: &[DeskItem]) -> String {
+    let mut out = String::new();
+    for item in items {
+        out.push_str(&format!(
+            "item\t{}\t{}\t{}\t{}\n",
+            escape_key(&item.key),
+            item.x,
+            item.y,
+            item.size
+        ));
+    }
+    out
+}
+
+fn parse_items(text: &str) -> Vec<DeskItem> {
+    let mut items = Vec::new();
+    for line in text.lines() {
+        let parts: Vec<&str> = line.split('\t').collect();
+        if parts.len() >= 5 && parts[0] == "item" {
+            let key = unescape_key(parts[1]);
+            if let (Ok(x), Ok(y), Ok(size)) = (
+                parts[2].parse::<f32>(),
+                parts[3].parse::<f32>(),
+                parts[4].parse::<f32>(),
+            ) {
+                items.push(DeskItem {
+                    key,
+                    x,
+                    y,
+                    size: clamp_icon_size(size),
+                });
+            }
+        }
+    }
+    items
+}
+
+fn clamp_icon_size(size: f32) -> f32 {
+    size.clamp(36.0, 110.0)
+}
+
+fn default_items() -> Vec<DeskItem> {
+    let mut items = Vec::new();
     let mut order = Vec::new();
-    if let Ok(text) = fs::read_to_string(icon_order_file()) {
+    let old_conf = format!("{}/.config/infinity-desktop/desktop_order.conf", system::home_dir());
+    if let Ok(text) = fs::read_to_string(old_conf) {
         for line in text.lines() {
-            if let Some(id) = app_from_slug(line.trim()) {
-                if !order.contains(&id) {
-                    order.push(id);
-                }
+            if let Some(id) = app_from_slug_any(line) {
+                let slug = app_slug(id).to_string();
+                if !order.contains(&slug) { order.push(slug); }
             }
         }
     }
     for id in DESKTOP_APPS {
-        if !order.contains(id) {
-            order.push(*id);
-        }
+        let slug = app_slug(*id).to_string();
+        if !order.contains(&slug) { order.push(slug); }
     }
-    order
+    let left=20.0; let top=24.0; let cell_w=116.0; let cell_h=120.0; let rows=5; let size=54.0;
+    for (i, slug) in order.into_iter().enumerate() { let x = left + (i / rows) as f32 * cell_w; let y = top + (i % rows) as f32 * cell_h; items.push(DeskItem { key: slug, x, y, size }); }
+    items
 }
 
-fn save_icon_order(order: &[AppId]) {
-    let text: String = order
-        .iter()
-        .map(|id| format!("{}\n", app_slug(*id)))
-        .collect();
-    if let Some(parent) = std::path::Path::new(&icon_order_file()).parent() {
+fn load_items() -> Vec<DeskItem> {
+    let path = items_file();
+    if let Ok(text) = fs::read_to_string(&path) {
+        parse_items(&text)
+    } else {
+        let items = default_items();
+        save_items(&items);
+        items
+    }
+}
+
+fn save_items(items: &[DeskItem]) {
+    let path = items_file();
+    if let Some(parent) = std::path::Path::new(&path).parent() {
         let _ = fs::create_dir_all(parent);
     }
-    let _ = fs::write(icon_order_file(), text);
+    let tmp = format!("{path}.tmp");
+    let text = format_items(items);
+    if fs::write(&tmp, text).is_ok() {
+        let _ = fs::rename(&tmp, &path);
+    }
 }
 
-/// Desktop icon grid: column-major, always above the taskbar strip.
-struct Grid {
-    left: f32,
-    top: f32,
-    rows: usize,
-    cols: usize,
-    cell_w: f32,
-    cell_h: f32,
+fn item_rect(item: &DeskItem) -> Rect {
+    let w = (96.0f32).max(item.size + 44.0);
+    let h = item.size + 54.0;
+    Rect::from_min_size(Pos2::new(item.x, item.y), Vec2::new(w, h))
 }
 
-impl Grid {
-    fn new(screen: Rect, count: usize) -> Self {
-        // Leave a margin on every side and keep the last icon row (including
-        // a two-line label) clear of the taskbar strip.
-        let left = screen.left() + 20.0;
-        let top = screen.top() + 24.0;
-        let cell_w = 116.0;
-        let cell_h = 120.0;
-        let avail_h = (screen.height() - TASKBAR_H - 24.0 - 20.0).max(cell_h);
-        let rows = ((avail_h / cell_h).floor() as usize).max(1);
-        let cols = ((count + rows - 1) / rows).max(1);
-        Self {
-            left,
-            top,
-            rows,
-            cols,
-            cell_w,
-            cell_h,
+fn free_slot(items: &[DeskItem], screen: Rect) -> Pos2 {
+    let left = 20.0;
+    let top = 24.0;
+    let cell_w = 116.0;
+    let cell_h = 120.0;
+    let avail_h = (screen.height() - TASKBAR_H - 24.0 - 20.0).max(cell_h);
+    let rows = ((avail_h / cell_h).floor() as usize).max(1);
+
+    let mut candidate_slot = 0;
+    loop {
+        let col = (candidate_slot / rows) as f32;
+        let row = (candidate_slot % rows) as f32;
+        let pos = Pos2::new(left + col * cell_w, top + row * cell_h);
+        let dummy = DeskItem {
+            key: String::new(),
+            x: pos.x,
+            y: pos.y,
+            size: 54.0,
+        };
+        let rect = item_rect(&dummy);
+        let mut overlap = false;
+        for it in items {
+            if item_rect(it).intersects(rect) {
+                overlap = true;
+                break;
+            }
+        }
+        if !overlap {
+            return pos;
+        }
+        candidate_slot += 1;
+        if candidate_slot > 1000 {
+            let len = items.len() as f32;
+            return Pos2::new(20.0 + len * 24.0, 24.0 + len * 24.0);
         }
     }
+}
 
-    fn rect(&self, slot: usize) -> Rect {
-        let col = slot / self.rows;
-        let row = slot % self.rows;
-        Rect::from_min_size(
-            Pos2::new(
-                self.left + col as f32 * self.cell_w,
-                self.top + row as f32 * self.cell_h,
-            ),
-            Vec2::new(100.0, 104.0),
-        )
-    }
-
-    fn slot_at(&self, p: Pos2) -> usize {
-        let col = ((p.x - self.left) / self.cell_w).floor() as i32;
-        let row = ((p.y - self.top) / self.cell_h).floor() as i32;
-        let col = col.clamp(0, self.cols as i32 - 1) as usize;
-        let row = row.clamp(0, self.rows as i32 - 1) as usize;
-        col * self.rows + row
-    }
+fn snap_to_pixel(v: f32, ppp: f32) -> f32 {
+    (v * ppp).round() / ppp
 }
 
 struct DesktopApp {
     prefs: DesktopPrefs,
-    selected_icon: Option<AppId>,
-    select_all: bool,
-    context_menu: Option<(Pos2, Option<AppId>)>,
+    selected: Option<String>,
+    context_menu: Option<(Pos2, Option<String>)>,
+    menu_section: MenuSection,
+    path_input: String,
+    installed: Vec<InstalledApp>,
     last_tick: u64,
     applied_scale: f32,
     toast: Option<(String, Instant)>,
-    icon_order: Vec<AppId>,
-    drag_icon: Option<AppId>,
+    items: Vec<DeskItem>,
+    drag: Option<(String, Vec2)>,
+    resize_drag: Option<String>,
+    desktop_files: Vec<std::path::PathBuf>,
+    selected_file: Option<std::path::PathBuf>,
     icons: IconSet,
 }
 
@@ -211,16 +295,21 @@ impl DesktopApp {
         let applied_scale = (prefs.ui_scale as f32 / 100.0).clamp(0.75, 2.0);
         cc.egui_ctx.set_zoom_factor(applied_scale);
         Self {
-            icon_order: load_icon_order(),
-            drag_icon: None,
-            icons: IconSet::new(),
             prefs,
-            selected_icon: None,
-            select_all: false,
+            selected: None,
             context_menu: None,
+            menu_section: MenuSection::Main,
+            path_input: String::new(),
+            installed: scan_desktop_apps(),
             last_tick: 0,
             applied_scale,
             toast: None,
+            items: load_items(),
+            drag: None,
+            resize_drag: None,
+            desktop_files: scan_desktop_files(),
+            selected_file: None,
+            icons: IconSet::new(),
         }
     }
 
@@ -228,19 +317,265 @@ impl DesktopApp {
         self.toast = Some((msg.to_string(), Instant::now()));
     }
 
-    fn open_app(&mut self, ctx: &egui::Context, id: AppId) {
-        if id == AppId::Screenshot {
-            launch_external(id);
-            self.show_toast("Screenshot saved in Pictures");
+    fn save(&self) {
+        save_items(&self.items);
+    }
+
+    fn add_item(&mut self, key: String, screen: Rect) {
+        if self.items.iter().any(|i| i.key == key) {
+            self.show_toast("Item already on desktop");
             return;
         }
-        if launch_external(id) {
-            app_log(&format!("Opening {}", app_entry(id).name));
-        } else if id != AppId::Network {
-            self.show_toast(&format!("Could not open {}", app_entry(id).name));
-        }
-        let _ = ctx;
+        let pos = free_slot(&self.items, screen);
+        self.items.push(DeskItem {
+            key,
+            x: pos.x,
+            y: pos.y,
+            size: 54.0,
+        });
+        self.save();
+        self.show_toast("Added to desktop");
     }
+
+    fn remove_item(&mut self, key: &str) {
+        self.items.retain(|i| i.key != key);
+        self.save();
+        if self.selected.as_deref() == Some(key) {
+            self.selected = None;
+        }
+    }
+
+    fn open_item(&mut self, ctx: &egui::Context, key: &str) {
+        let _ = ctx;
+        if let Some(id) = app_from_slug_any(key) {
+            if id == AppId::Screenshot {
+                launch_external(id);
+                self.show_toast("Screenshot saved in Pictures");
+                return;
+            }
+            if launch_external(id) {
+                app_log(&format!("Opening {}", app_entry(id).name));
+            } else if id != AppId::Network {
+                self.show_toast(&format!("Could not open {}", app_entry(id).name));
+            }
+            return;
+        }
+
+        if let Some(app) = self.installed.iter().find(|a| a.id == key) {
+            if launch_desktop_app(app) {
+                app_log(&format!("Opening app {}", app.name));
+            } else {
+                self.show_toast(&format!("Could not open {}", app.name));
+            }
+            return;
+        }
+
+        if key.starts_with('/') || key.starts_with("file://") || key.starts_with("~") {
+            let p = if key.starts_with("file://") {
+                &key[7..]
+            } else {
+                key
+            };
+            let expanded = if p.starts_with("~/") {
+                format!("{}/{}", system::home_dir(), &p[2..])
+            } else {
+                p.to_string()
+            };
+            if launch_path(&expanded) {
+                app_log(&format!("Opening path {expanded}"));
+            } else {
+                self.show_toast(&format!("Could not open {expanded}"));
+            }
+            return;
+        }
+
+        self.show_toast(&format!("Could not find item {key}"));
+    }
+
+    fn item_display(&self, key: &str) -> (String, String, ItemIcon) {
+        if let Some(id) = app_from_slug_any(key) {
+            let entry = app_entry(id);
+            return (
+                entry.name.to_string(),
+                entry.subtitle.to_string(),
+                ItemIcon::Kind(entry.icon),
+            );
+        }
+
+        if let Some(app) = self.installed.iter().find(|a| a.id == key) {
+            let icon = if app.icon.is_empty() {
+                ItemIcon::Kind(IconKind::Generic)
+            } else {
+                ItemIcon::Name(app.icon.clone())
+            };
+            return (app.name.clone(), app.comment.clone(), icon);
+        }
+
+        let p = if key.starts_with("file://") {
+            &key[7..]
+        } else {
+            key
+        };
+        let name = std::path::Path::new(p)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(p)
+            .to_string();
+
+        let kind = if std::path::Path::new(p).is_dir() {
+            ItemIcon::Kind(IconKind::Files)
+        } else if let Some(ext) = std::path::Path::new(p).extension().and_then(|e| e.to_str()) {
+            let ext = ext.to_lowercase();
+            if ["png", "jpg", "jpeg", "webp", "gif", "bmp"].contains(&ext.as_str()) {
+                ItemIcon::Name(p.to_string())
+            } else if ["txt", "md", "rs", "toml", "json", "log"].contains(&ext.as_str()) {
+                ItemIcon::Kind(IconKind::Notepad)
+            } else {
+                ItemIcon::Kind(IconKind::Generic)
+            }
+        } else {
+            ItemIcon::Kind(IconKind::Generic)
+        };
+
+        (name, p.to_string(), kind)
+    }
+
+    fn terminal_dir_for(&self, key: &str) -> Option<String> {
+        if let Some(id) = app_from_slug_any(key) {
+            if id == AppId::Files || id == AppId::ThisPc {
+                return Some(system::home_dir());
+            }
+            if id == AppId::Trash {
+                let trash = format!("{}/.local/share/Trash", system::home_dir());
+                return Some(if std::path::Path::new(&trash).is_dir() {
+                    trash
+                } else {
+                    system::home_dir()
+                });
+            }
+            return None;
+        }
+        if self.installed.iter().any(|a| a.id == key) {
+            return None;
+        }
+        let p = if key.starts_with("file://") {
+            &key[7..]
+        } else {
+            key
+        };
+        let path = std::path::Path::new(p);
+        if path.is_dir() {
+            Some(p.to_string())
+        } else {
+            path.parent().map(|parent| parent.to_string_lossy().to_string())
+        }
+    }
+
+    fn create_new_item(&mut self, directory: bool, template: Option<&std::path::Path>, screen: Rect) {
+        let desktop = format!("{}/Desktop", system::home_dir());
+        let _ = fs::create_dir_all(&desktop);
+
+        if let Some(tpl) = template {
+            let tpl_name = tpl.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "Document.txt".to_string());
+            let (stem, ext) = split_stem_ext(&tpl_name);
+            let mut index = 1;
+            let (path, mut dest_file) = loop {
+                let candidate = candidate_name(&desktop, &stem, &ext, index);
+                match fs::OpenOptions::new().write(true).create_new(true).open(&candidate) {
+                    Ok(f) => break (candidate, f),
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => index += 1,
+                    Err(_) => {
+                        self.show_toast("Could not create item from template");
+                        return;
+                    }
+                }
+            };
+            let dest_path = std::path::Path::new(&path);
+            let mut success = false;
+            match Ok::<_, std::io::Error>(&mut dest_file) {
+                Ok(mut dest_file) => {
+                    if let Ok(mut src_file) = fs::File::open(tpl) {
+                        if std::io::copy(&mut src_file, &mut dest_file).is_ok() {
+                            success = true;
+                        }
+                    }
+                }
+                Err(_) => {}
+            }
+            #[cfg(unix)]
+            if success {
+                use std::os::unix::fs::PermissionsExt;
+                if let Ok(meta) = fs::metadata(tpl) {
+                    let _ = fs::set_permissions(dest_path, fs::Permissions::from_mode(meta.permissions().mode()));
+                }
+            }
+            if success {
+                if let Some(name) = dest_path.file_name() {
+                    self.show_toast(&format!("Created {}", name.to_string_lossy()));
+                }
+                self.scan_desktop(screen);
+                self.add_item(path.clone(), screen);
+            } else {
+                let _ = fs::remove_file(dest_path);
+                self.show_toast("Could not create item from template");
+            }
+        } else {
+            let base = if directory { "New Folder" } else { "New Document" };
+            let ext = if directory { "" } else { ".txt" };
+            let mut index = 1;
+            let path = loop {
+                let candidate = candidate_name(&desktop, base, ext, index);
+                let res = if directory {
+                    fs::create_dir(&candidate)
+                } else {
+                    fs::OpenOptions::new().write(true).create_new(true).open(&candidate).map(|_| ())
+                };
+                match res {
+                    Ok(_) => break candidate,
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                        index += 1;
+                        continue;
+                    }
+                    Err(e) => {
+                        self.show_toast(&format!("Could not create item: {e}"));
+                        return;
+                    }
+                }
+            };
+            if let Some(name) = std::path::Path::new(&path).file_name() {
+                self.show_toast(&format!("Created {}", name.to_string_lossy()));
+            }
+            self.scan_desktop(screen);
+            self.add_item(path.clone(), screen);
+        }
+    }
+
+    /// Keep Desktop-folder files visible as desktop items: files created
+    /// outside the shell (File Manager, terminal, templates) appear, and
+    /// items pointing at deleted Desktop files are pruned. App shortcuts
+    /// and paths outside ~/Desktop are untouched, so remove/add/drag/resize
+    /// keep working for them.
+    fn scan_desktop(&mut self, screen: Rect) {
+        self.desktop_files = scan_desktop_files();
+        let desktop_dir = format!("{}/Desktop/", system::home_dir());
+        let before = self.items.len();
+        self.items.retain(|i| {
+            !(i.key.starts_with(&desktop_dir) && !std::path::Path::new(&i.key).exists())
+        });
+        let mut changed = self.items.len() != before;
+        for path in self.desktop_files.clone() {
+            let key = path.to_string_lossy().to_string();
+            if !self.items.iter().any(|i| i.key == key) {
+                let pos = free_slot(&self.items, screen);
+                self.items.push(DeskItem { key, x: pos.x, y: pos.y, size: 54.0 });
+                changed = true;
+            }
+        }
+        if changed {
+            self.save();
+        }
+    }
+
 
     fn paint_wallpaper(&mut self, ctx: &egui::Context, painter: &egui::Painter, rect: Rect) {
         fn bloom(painter: &egui::Painter, center: Pos2, radius: f32, color: Color32, layers: u32) {
@@ -349,281 +684,554 @@ impl DesktopApp {
         );
     }
 
-    fn desktop_icon(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, app: &AppEntry, rect: Rect) {
-        let resp = ui.interact(
-            rect,
-            egui::Id::new(("desktop-icon", app.name)),
-            egui::Sense::click_and_drag(),
-        );
-        let hovered = resp.hovered();
-        if resp.drag_started() {
-            self.drag_icon = Some(app.id);
+    fn draw_desktop_icons(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, screen: Rect) {
+        let ppp = ctx.pixels_per_point();
+        let taskbar_h = 56.0;
+
+        let ctrl_scroll = ctx.input(|i| {
+            if i.modifiers.ctrl {
+                i.smooth_scroll_delta.y
+            } else {
+                0.0
+            }
+        });
+
+        if ctrl_scroll != 0.0 && screen.contains(ctx.input(|i| i.pointer.hover_pos()).unwrap_or_default()) {
+            let delta = ctrl_scroll.signum() * 4.0;
+            for it in &mut self.items {
+                it.size = clamp_icon_size(it.size + delta);
+            }
+            self.save();
+        }
+
+        let items_cloned = self.items.clone();
+        let mut open_target: Option<String> = None;
+        let mut move_finished: Option<String> = None;
+        let mut resize_finished: Option<(String, f32)> = None;
+
+        for item in items_cloned {
+            self.draw_one_item(ui, ctx, screen, &item, ppp, taskbar_h, &mut open_target, &mut move_finished, &mut resize_finished);
+        }
+
+        if let Some(key) = open_target {
             self.context_menu = None;
-            self.selected_icon = Some(app.id);
-            self.select_all = false;
+            self.open_item(ctx, &key);
         }
-        let selected = self.select_all || self.selected_icon == Some(app.id);
-        let painter = ui.painter().clone();
-        if hovered || selected {
-            painter.rect_filled(rect, Rounding::same(8.0), Color32::from_white_alpha(22));
-            painter.rect_stroke(
-                rect,
-                Rounding::same(8.0),
-                Stroke::new(
-                    1.0,
-                    if selected {
-                        self.prefs.accent
-                    } else {
-                        theme::BORDER
-                    },
-                ),
-            );
+
+        if let Some(key) = move_finished {
+            self.save();
+            let name = self.item_display(&key).0;
+            self.show_toast(&format!("Moved {}", name));
         }
-        let icon_rect = Rect::from_center_size(
-            Pos2::new(rect.center().x, rect.top() + 30.0),
-            Vec2::splat(54.0),
-        );
-        let tex = self
-            .icons
-            .texture(ui.ctx(), app.icon, icon_px(ui.ctx(), icon_rect));
-        paint_icon(ui, icon_rect, tex.as_ref(), app.icon);
-        let label_font = FontId::proportional(12.0);
-        let galley = painter.layout(
-            app.name.to_string(),
-            label_font,
-            Color32::WHITE,
-            rect.width() - 10.0,
-        );
-        let label_pos = Pos2::new(
-            rect.center().x,
-            rect.bottom() - 8.0 - galley.size().y * 0.5,
-        );
-        let text_top_left = label_pos - galley.size() * 0.5;
-        painter.galley(
-            text_top_left + Vec2::new(0.0, 1.0),
-            galley.clone(),
-            Color32::from_rgba_unmultiplied(0, 0, 0, 160),
-        );
-        painter.galley(
-            text_top_left + Vec2::new(1.0, 1.0),
-            galley.clone(),
-            Color32::from_rgba_unmultiplied(0, 0, 0, 90),
-        );
-        painter.galley(text_top_left, galley, Color32::WHITE);
-        if resp.clicked() {
-            self.context_menu = None;
-            self.selected_icon = Some(app.id);
-            self.select_all = false;
-            self.open_app(ctx, app.id);
-        }
-        if resp.secondary_clicked() {
-            let pos = ui.ctx().input(|i| i.pointer.interact_pos()).unwrap_or(rect.center());
-            self.context_menu = Some((pos, Some(app.id)));
-            self.selected_icon = Some(app.id);
-            self.select_all = false;
-        }
-        if hovered {
-            resp.on_hover_text(app.subtitle);
+
+        if let Some((_key, sz)) = resize_finished {
+            self.save();
+            self.show_toast(&format!("Icon size: {}px", sz as i32));
         }
     }
 
-    fn draw_desktop_icons(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, screen: Rect) {
-        let order = self.icon_order.clone();
-        let grid = Grid::new(screen, order.len());
-        let dragging = self.drag_icon;
-        for (slot, id) in order.iter().enumerate() {
-            let app = app_entry(*id);
-            let rect = grid.rect(slot);
-            // Hide the source icon while it is dragged; a floating copy
-            // follows the pointer below.
-            if dragging != Some(*id) {
-                self.desktop_icon(ui, ctx, app, rect);
+    fn draw_one_item(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        screen: Rect,
+        item: &DeskItem,
+        ppp: f32,
+        taskbar_h: f32,
+        open_target: &mut Option<String>,
+        move_finished: &mut Option<String>,
+        resize_finished: &mut Option<(String, f32)>,
+    ) {
+        let w = 96.0f32.max(item.size + 44.0);
+        let h = item.size + 54.0;
+
+        let max_x = (screen.right() - w).max(0.0);
+        let max_y = (screen.bottom() - taskbar_h - h).max(0.0);
+        let draw_x = item.x.clamp(0.0, max_x);
+        let draw_y = item.y.clamp(0.0, max_y);
+
+        let rect = Rect::from_min_size(Pos2::new(draw_x, draw_y), Vec2::new(w, h));
+
+        if let Some((ref dragging_key, offset)) = self.drag {
+            if dragging_key == &item.key {
+                if let Some(pos) = ctx.input(|i| i.pointer.latest_pos()) {
+                    let raw_x = pos.x - offset.x;
+                    let raw_y = pos.y - offset.y;
+                    let cx = raw_x.clamp(0.0, max_x);
+                    let cy = raw_y.clamp(0.0, max_y);
+                    if let Some(it) = self.items.iter_mut().find(|i| i.key == item.key) {
+                        it.x = snap_to_pixel(cx, ppp);
+                        it.y = snap_to_pixel(cy, ppp);
+                    }
+                }
+                if ctx.input(|i| i.pointer.any_released()) {
+                    self.drag = None;
+                    *move_finished = Some(item.key.clone());
+                }
             }
         }
 
-        // Drag-and-drop reorder: drag a desktop icon onto another grid slot.
-        if let Some(drag_id) = self.drag_icon {
-            let pointer = ctx.input(|i| i.pointer.latest_pos());
-            if let Some(p) = pointer {
-                let app = app_entry(drag_id);
-                let ghost = Rect::from_center_size(p, Vec2::new(96.0, 96.0));
-                ui.painter()
-                    .rect_filled(ghost, Rounding::same(10.0), Color32::from_black_alpha(120));
-                let ghost_icon =
-                    Rect::from_center_size(Pos2::new(p.x, p.y - 8.0), Vec2::splat(54.0));
-                let tex = self.icons.texture(ctx, app.icon, icon_px(ctx, ghost_icon));
-                paint_icon(ui, ghost_icon, tex.as_ref(), app.icon);
-                let painter = ui.painter().clone();
-                let ghost_galley = painter.layout(
-                    app.name.to_string(),
-                    FontId::proportional(12.0),
-                    Color32::WHITE,
-                    96.0,
-                );
-                let ghost_text_pos = Pos2::new(p.x, p.y + 34.0) - ghost_galley.size() * 0.5;
-                painter.galley(
-                    ghost_text_pos + Vec2::new(0.0, 1.0),
-                    ghost_galley.clone(),
-                    Color32::from_rgba_unmultiplied(0, 0, 0, 160),
-                );
-                painter.galley(
-                    ghost_text_pos + Vec2::new(1.0, 1.0),
-                    ghost_galley.clone(),
-                    Color32::from_rgba_unmultiplied(0, 0, 0, 90),
-                );
-                painter.galley(ghost_text_pos, ghost_galley, Color32::WHITE);
+        if let Some(ref resizing_key) = self.resize_drag {
+            if resizing_key == &item.key {
+                if let Some(pos) = ctx.input(|i| i.pointer.latest_pos()) {
+                    let new_w_approx = pos.x - rect.left() - 44.0;
+                    let new_h_approx = pos.y - rect.top() - 54.0;
+                    let target_sz = clamp_icon_size(new_w_approx.max(new_h_approx));
+                    if let Some(it) = self.items.iter_mut().find(|i| i.key == item.key) {
+                        it.size = target_sz;
+                    }
+                }
+                if ctx.input(|i| i.pointer.any_released()) {
+                    let final_sz = self.items.iter().find(|i| i.key == item.key).map(|i| i.size).unwrap_or(item.size);
+                    self.resize_drag = None;
+                    *resize_finished = Some((item.key.clone(), final_sz));
+                }
             }
-            let released = ctx.input(|i| i.pointer.any_released());
-            if released {
-                if let Some(p) = pointer {
-                    let len = self.icon_order.len();
-                    if len > 0 {
-                        let slot = grid.slot_at(p).min(len - 1);
-                        if let Some(from) = self.icon_order.iter().position(|id| *id == drag_id) {
-                            if from != slot {
-                                let item = self.icon_order.remove(from);
-                                self.icon_order.insert(slot, item);
-                                save_icon_order(&self.icon_order);
-                                self.show_toast(&format!(
-                                    "Moved {} on the desktop",
-                                    app_entry(drag_id).name
-                                ));
+        }
+
+        let response = ui.interact(rect, egui::Id::new(("desktop-item", &item.key)), egui::Sense::click_and_drag());
+
+        if response.drag_started() {
+            self.selected = Some(item.key.clone());
+            self.context_menu = None;
+            let pointer_pos = ctx.input(|i| i.pointer.interact_pos()).unwrap_or(rect.min);
+            self.drag = Some((item.key.clone(), pointer_pos - rect.min));
+        }
+
+        if response.clicked() {
+            self.selected = Some(item.key.clone());
+            self.selected_file = if item.key.starts_with('/') {
+                Some(std::path::PathBuf::from(&item.key))
+            } else {
+                None
+            };
+            self.context_menu = None;
+            *open_target = Some(item.key.clone());
+        }
+
+        if response.secondary_clicked() {
+            self.selected = Some(item.key.clone());
+            self.selected_file = if item.key.starts_with('/') {
+                Some(std::path::PathBuf::from(&item.key))
+            } else {
+                None
+            };
+            self.context_menu = Some((ctx.input(|i| i.pointer.interact_pos()).unwrap_or(rect.center()), Some(item.key.clone())));
+            self.menu_section = MenuSection::Main;
+        }
+
+        let is_selected = self.selected.as_ref() == Some(&item.key);
+        let is_hovered = response.hovered();
+
+        if is_selected || is_hovered {
+            let fill_color = if is_selected {
+                self.prefs.accent.linear_multiply(0.35)
+            } else {
+                self.prefs.accent.linear_multiply(0.15)
+            };
+            let stroke_color = if is_selected {
+                self.prefs.accent
+            } else {
+                self.prefs.accent.linear_multiply(0.5)
+            };
+            ui.painter().rect(rect, egui::Rounding::same(8.0), fill_color, Stroke::new(1.0, stroke_color));
+        }
+
+        let (name, subtitle, icon_info) = self.item_display(&item.key);
+
+        let icon_sz = item.size;
+        let icon_center_x = rect.center().x;
+        let icon_top_y = rect.min.y + 4.0;
+        let icon_rect = Rect::from_center_size(
+            Pos2::new(icon_center_x, icon_top_y + icon_sz / 2.0),
+            Vec2::splat(icon_sz),
+        );
+        let snapped_icon_rect = Rect::from_min_max(
+            Pos2::new(snap_to_pixel(icon_rect.min.x, ppp), snap_to_pixel(icon_rect.min.y, ppp)),
+            Pos2::new(snap_to_pixel(icon_rect.max.x, ppp), snap_to_pixel(icon_rect.max.y, ppp)),
+        );
+
+        let px = icon_px(ctx, snapped_icon_rect);
+
+        let tex = match &icon_info {
+            ItemIcon::Kind(k) => self.icons.texture(ctx, *k, px),
+            ItemIcon::Name(n) => {
+                let t = self.icons.texture_for_name(ctx, n, px);
+                if t.is_some() {
+                    t
+                } else {
+                    self.icons.texture(ctx, IconKind::Generic, px)
+                }
+            }
+        };
+
+        let kind_for_paint = match &icon_info {
+            ItemIcon::Kind(k) => *k,
+            ItemIcon::Name(_) => IconKind::Generic,
+        };
+
+        paint_icon(ui, snapped_icon_rect, tex.as_ref(), kind_for_paint);
+
+        let font_sz = (item.size * 0.22).clamp(11.0, 15.0);
+        let font_id = FontId::proportional(font_sz);
+        let max_text_w = (rect.width() - 10.0).max(10.0);
+        let galley = ui.painter().layout(name.clone(), font_id, Color32::WHITE, max_text_w);
+
+        let text_x = snap_to_pixel(rect.center().x - galley.rect.width() / 2.0, ppp);
+        let text_y = snap_to_pixel(icon_top_y + icon_sz + 6.0, ppp);
+        let text_pos = Pos2::new(text_x, text_y);
+
+        let shadow_pos = Pos2::new(text_pos.x, text_pos.y + 1.0 / ppp);
+        ui.painter().galley(shadow_pos, galley.clone(), Color32::from_black_alpha(160));
+        ui.painter().galley(text_pos, galley, Color32::WHITE);
+
+        if is_hovered && self.drag.is_none() {
+            response.on_hover_text(format!("{} ({})", name, subtitle));
+        }
+
+        if is_selected {
+            let handle_sz = 18.0;
+            let handle_rect = Rect::from_min_size(
+                Pos2::new(rect.max.x - handle_sz - 2.0, rect.max.y - handle_sz - 2.0),
+                Vec2::splat(handle_sz),
+            );
+            ui.painter().rect(
+                handle_rect,
+                egui::Rounding::same(3.0),
+                self.prefs.accent,
+                Stroke::new(1.0, Color32::WHITE),
+            );
+
+            let handle_resp = ui.interact(handle_rect, egui::Id::new(("resize", &item.key)), egui::Sense::click_and_drag());
+            if handle_resp.drag_started() {
+                self.resize_drag = Some(item.key.clone());
+                self.context_menu = None;
+            }
+        }
+    }
+
+
+    fn draw_context_menu(&mut self, ctx: &egui::Context, screen: Rect) {
+        let Some((pos, target)) = self.context_menu.clone() else { return; };
+        let pal = theme::palette(self.prefs.menus_light());
+        let taskbar_h = TASKBAR_H;
+        let templates = if target.is_none() { scan_templates() } else { Vec::new() };
+        let max_h = 560.0 + templates.len() as f32 * 36.0;
+        let x = pos.x.clamp(screen.min.x, (screen.max.x - 280.0).max(screen.min.x));
+        let y = pos.y.clamp(screen.min.y, (screen.max.y - taskbar_h - max_h).max(screen.min.y));
+
+        #[derive(Clone)]
+        enum MenuAction {
+            Open(String),
+            OpenTerm(String),
+            OpenTermHome,
+            Remove(String),
+            Select(String),
+            SetIconSize(Option<String>, f32),
+            NewFolder,
+            NewDoc,
+            NewTemplate(std::path::PathBuf),
+            Section(MenuSection),
+            AddApp(String),
+            AddPath(String),
+            Wallpaper,
+            Display,
+            Screenshot,
+            ThisPc,
+            Refresh,
+            Back,
+        }
+
+        let mut action: Option<MenuAction> = None;
+        let mut path_input = std::mem::take(&mut self.path_input);
+        let target_after = target.clone();
+        let target_name = target.as_ref().map(|k| {
+            let (name, _, _) = self.item_display(k);
+            name
+        });
+        let terminal_dir = target.as_ref().and_then(|k| self.terminal_dir_for(k));
+        let removed_builtins: Vec<(String, String)> = DESKTOP_APPS.iter().filter_map(|app_id| {
+            let slug = app_slug(*app_id);
+            if !self.items.iter().any(|i| i.key == slug) {
+                let name = app_entry(*app_id).name.to_string();
+                Some((slug.to_string(), name))
+            } else {
+                None
+            }
+        }).collect();
+        let installed_list: Vec<(String, String)> = self.installed.iter().filter_map(|ia| {
+            let key = ia.id.clone();
+            if !self.items.iter().any(|i| i.key == key) {
+                Some((key, ia.name.clone()))
+            } else {
+                None
+            }
+        }).collect();
+        let home = system::home_dir();
+        let desktop_dir = format!("{home}/Desktop");
+        let terminal_here = if std::path::Path::new(&desktop_dir).is_dir() { desktop_dir } else { home.clone() };
+        let quick_paths: Vec<(String, String)> = {
+            let mut v = Vec::new();
+            for (label, path) in [
+                ("Home", home.clone()),
+                ("Desktop", format!("{home}/Desktop")),
+                ("Documents", format!("{home}/Documents")),
+                ("Downloads", format!("{home}/Downloads")),
+                ("Pictures", format!("{home}/Pictures")),
+            ] {
+                if std::path::Path::new(&path).exists() {
+                    v.push((label.to_string(), path));
+                }
+            }
+            v
+        };
+        let section = self.menu_section;
+        let desktop_terminal_dir = terminal_here;
+
+        egui::Area::new(egui::Id::new("desktop_context_menu"))
+            .fixed_pos(Pos2::new(x, y))
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(0.0, 2.0);
+                theme::apply_menu_visuals(ui, &pal);
+                theme::menu_frame(&pal).show(ui, |ui| {
+                    ui.set_width(280.0);
+
+                    let menu_row = |ui: &mut egui::Ui, label: &str, kind: &str, pal: &theme::Palette| -> bool {
+                        let (rect, resp) = ui.allocate_exact_size(egui::vec2(272.0, 34.0), egui::Sense::click());
+                        let hovered = resp.hovered();
+                        if hovered {
+                            ui.painter().rect_filled(rect, 6.0, pal.menu_hover);
+                        }
+                        let icon_center = Pos2::new(rect.min.x + 18.0, rect.center().y);
+                        draw_menu_icon(ui.painter(), icon_center, kind, pal.text);
+                        ui.painter().text(
+                            Pos2::new(rect.min.x + 38.0, rect.center().y),
+                            egui::Align2::LEFT_CENTER,
+                            label,
+                            egui::FontId::proportional(12.5),
+                            pal.text,
+                        );
+                        resp.clicked()
+                    };
+
+                    match section {
+                        MenuSection::Main => {
+                            if let Some(key) = target {
+                                if let Some(name) = target_name {
+                                    if menu_row(ui, &format!("Open \"{}\"", name), "open", &pal) {
+                                        action = Some(MenuAction::Open(key.clone()));
+                                    }
+                                }
+                                if terminal_dir.is_some() {
+                                    if menu_row(ui, "Open Terminal here", "terminal", &pal) {
+                                        action = Some(MenuAction::OpenTerm(terminal_dir.unwrap()));
+                                    }
+                                }
+                                if menu_row(ui, "Icon size", "display", &pal) {
+                                    action = Some(MenuAction::Section(MenuSection::IconSize));
+                                }
+                                if menu_row(ui, "Remove from desktop", "unknown", &pal) {
+                                    action = Some(MenuAction::Remove(key.clone()));
+                                }
+                                if menu_row(ui, "Select", "select", &pal) {
+                                    action = Some(MenuAction::Select(key));
+                                }
+                            } else {
+                                if menu_row(ui, "New folder", "folder", &pal) {
+                                    action = Some(MenuAction::NewFolder);
+                                }
+                                if menu_row(ui, "New document", "doc", &pal) {
+                                    action = Some(MenuAction::NewDoc);
+                                }
+                                for tpl in &templates {
+                                    if let Some(name) = tpl.file_name() {
+                                        let (stem, _) = split_stem_ext(&name.to_string_lossy());
+                                        if menu_row(ui, &format!("New {stem}"), "doc", &pal) {
+                                            action = Some(MenuAction::NewTemplate(tpl.clone()));
+                                        }
+                                    }
+                                }
+                                theme::menu_separator(ui, &pal);
+                                if menu_row(ui, "Add app shortcut", "refresh", &pal) {
+                                    action = Some(MenuAction::Section(MenuSection::AddApp));
+                                }
+                                if menu_row(ui, "Add file/folder shortcut", "folder", &pal) {
+                                    action = Some(MenuAction::Section(MenuSection::AddPath));
+                                }
+                                theme::menu_separator(ui, &pal);
+                                if !desktop_terminal_dir.is_empty() {
+                                    if menu_row(ui, "Open Terminal here", "terminal", &pal) {
+                                        action = Some(MenuAction::OpenTerm(desktop_terminal_dir));
+                                    }
+                                }
+                                if menu_row(ui, "Open Terminal", "terminal", &pal) {
+                                    action = Some(MenuAction::OpenTermHome);
+                                }
+                                if menu_row(ui, "Change wallpaper", "wallpaper", &pal) {
+                                    action = Some(MenuAction::Wallpaper);
+                                }
+                                if menu_row(ui, "Display settings", "display", &pal) {
+                                    action = Some(MenuAction::Display);
+                                }
+                                if menu_row(ui, "Icon size", "display", &pal) {
+                                    action = Some(MenuAction::Section(MenuSection::IconSize));
+                                }
+                                theme::menu_separator(ui, &pal);
+                                if menu_row(ui, "Take screenshot", "screenshot", &pal) {
+                                    action = Some(MenuAction::Screenshot);
+                                }
+                                if menu_row(ui, "This PC (Disks)", "drives", &pal) {
+                                    action = Some(MenuAction::ThisPc);
+                                }
+                                if menu_row(ui, "Refresh desktop", "refresh", &pal) {
+                                    action = Some(MenuAction::Refresh);
+                                }
+                            }
+                        }
+                        MenuSection::AddApp => {
+                            if menu_row(ui, "← Back", "unknown", &pal) {
+                                action = Some(MenuAction::Back);
+                            }
+                            theme::menu_separator(ui, &pal);
+                            egui::ScrollArea::vertical().max_height(340.0).show(ui, |ui| {
+                                let mut add_slug = None;
+                                for (slug, name) in removed_builtins {
+                                    if menu_row(ui, &name, "refresh", &pal) {
+                                        add_slug = Some(slug);
+                                    }
+                                }
+                                for (key, name) in installed_list {
+                                    if menu_row(ui, &name, "refresh", &pal) {
+                                        add_slug = Some(key);
+                                    }
+                                }
+                                if let Some(s) = add_slug {
+                                    action = Some(MenuAction::AddApp(s));
+                                }
+                            });
+                        }
+                        MenuSection::AddPath => {
+                            if menu_row(ui, "← Back", "unknown", &pal) {
+                                action = Some(MenuAction::Back);
+                            }
+                            theme::menu_separator(ui, &pal);
+                            ui.horizontal(|ui| {
+                                ui.label("Quick:");
+                                for (label, path_val) in quick_paths {
+                                    let (rect, resp) = ui.allocate_exact_size(ui.fonts(|f| f.layout_no_wrap(label.clone(), egui::FontId::proportional(12.0), pal.text)).size() + egui::vec2(12.0, 6.0), egui::Sense::click());
+                                    if resp.hovered() {
+                                        ui.painter().rect_filled(rect, 4.0, pal.menu_hover);
+                                    }
+                                    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(12.0), pal.text);
+                                    if resp.clicked() {
+                                        action = Some(MenuAction::AddPath(path_val.clone()));
+                                    }
+                                }
+                            });
+                            ui.add_space(4.0);
+                            ui.horizontal(|ui| {
+                                let te = egui::TextEdit::singleline(&mut path_input).hint_text("/path/to/file or folder");
+                                let res = ui.add(te);
+                                if res.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                                    action = Some(MenuAction::AddPath(path_input.clone()));
+                                }
+                                if ui.button("Add").clicked() {
+                                    action = Some(MenuAction::AddPath(path_input.clone()));
+                                }
+                            });
+                        }
+                        MenuSection::IconSize => {
+                            if menu_row(ui, "← Back", "unknown", &pal) {
+                                action = Some(MenuAction::Back);
+                            }
+                            theme::menu_separator(ui, &pal);
+                            let item_target = target.clone();
+                            if menu_row(ui, "Small (42px)", "display", &pal) {
+                                action = Some(MenuAction::SetIconSize(item_target.clone(), 42.0));
+                            }
+                            if menu_row(ui, "Medium (54px)", "display", &pal) {
+                                action = Some(MenuAction::SetIconSize(item_target.clone(), 54.0));
+                            }
+                            if menu_row(ui, "Large (72px)", "display", &pal) {
+                                action = Some(MenuAction::SetIconSize(item_target.clone(), 72.0));
+                            }
+                            if menu_row(ui, "Extra Large (96px)", "display", &pal) {
+                                action = Some(MenuAction::SetIconSize(item_target, 96.0));
                             }
                         }
                     }
-                }
-                self.drag_icon = None;
-            }
-        }
-    }
-
-    fn create_new_item(&mut self, directory: bool) {
-        let desktop = format!("{}/Desktop", system::home_dir());
-        let _ = fs::create_dir_all(&desktop);
-        let base = if directory { "New Folder" } else { "New Document" };
-        let ext = if directory { "" } else { ".txt" };
-        let mut index = 1;
-        let path = loop {
-            let candidate = if index == 1 {
-                format!("{desktop}/{base}{ext}")
-            } else {
-                format!("{desktop}/{base} {index}{ext}")
-            };
-            if !std::path::Path::new(&candidate).exists() {
-                break candidate;
-            }
-            index += 1;
-        };
-        let result = if directory {
-            fs::create_dir_all(&path)
-        } else {
-            fs::write(&path, b"")
-        };
-        match result {
-            Ok(_) => {
-                if let Some(name) = std::path::Path::new(&path).file_name() {
-                    self.show_toast(&format!("Created {}", name.to_string_lossy()));
-                }
-            }
-            Err(err) => self.show_toast(&format!("Could not create item: {err}")),
-        }
-    }
-
-    fn draw_context_menu(&mut self, ctx: &egui::Context, screen: Rect) {
-        let Some((raw_pos, target)) = self.context_menu.clone() else {
-            return;
-        };
-        let pal = theme::palette(self.prefs.menus_light());
-        let width = 248.0;
-        let height = if target.is_some() { 96.0 } else { 340.0 };
-        let pos = Pos2::new(
-            raw_pos.x.clamp(8.0, (screen.right() - width - 8.0).max(8.0)),
-            raw_pos.y.clamp(8.0, (screen.bottom() - TASKBAR_H - height - 8.0).max(8.0)),
-        );
-        let mut action: Option<&'static str> = None;
-        egui::Area::new(egui::Id::new("desktop-context-menu"))
-            .order(egui::Order::Tooltip)
-            .fixed_pos(pos)
-            .show(ctx, |ui| {
-                theme::menu_frame(&pal).show(ui, |ui| {
-                    ui.set_width(width);
-                    let mut item = |ui: &mut egui::Ui, label: &str, kind: &str, key: &'static str| {
-                        let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 34.0), egui::Sense::click());
-                        let painter = ui.painter();
-                        if resp.hovered() {
-                            painter.rect_filled(rect, Rounding::same(7.0), pal.menu_hover);
-                        }
-                        draw_menu_icon(painter, Pos2::new(rect.left() + 19.0, rect.center().y), kind, pal.text);
-                        painter.text(
-                            Pos2::new(rect.left() + 38.0, rect.center().y),
-                            egui::Align2::LEFT_CENTER,
-                            label,
-                            FontId::proportional(12.5),
-                            pal.text,
-                        );
-                        if resp.clicked() {
-                            action = Some(key);
-                        }
-                    };
-                    let sep = |ui: &mut egui::Ui| {
-                        theme::menu_separator(ui, &pal);
-                    };
-                    if let Some(id) = target {
-                        let name = app_entry(id).name;
-                        item(ui, &format!("Open {name}"), "open", "open");
-                        item(ui, "Select", "select", "select");
-                    } else {
-                        item(ui, "New folder", "folder", "new_folder");
-                        item(ui, "New document", "doc", "new_doc");
-                        sep(ui);
-                        item(ui, "Open Terminal", "terminal", "terminal");
-                        item(ui, "Change wallpaper", "wallpaper", "wallpaper");
-                        item(ui, "Display settings", "display", "settings");
-                        sep(ui);
-                        item(ui, "Take screenshot", "screenshot", "screenshot");
-                        item(ui, "This PC (disks)", "drives", "drives");
-                        item(ui, "Refresh desktop", "refresh", "refresh");
-                    }
                 });
             });
-        if let Some(key) = action {
+
+        self.path_input = path_input;
+
+        if let Some(act) = action {
             self.context_menu = None;
-            match key {
-                "open" => {
-                    if let Some(id) = target {
-                        self.open_app(ctx, id);
+            self.menu_section = MenuSection::Main;
+            match act {
+                MenuAction::Open(k) => self.open_item(ctx, &k),
+                MenuAction::OpenTerm(d) => { let _ = launch_terminal_in(&d); }
+                MenuAction::OpenTermHome => {
+                    let _ = launch_terminal_in(&system::home_dir());
+                }
+                MenuAction::Remove(k) => self.remove_item(&k),
+                MenuAction::Select(k) => self.selected = Some(k),
+                MenuAction::SetIconSize(target_opt, sz) => {
+                    if let Some(k) = target_opt {
+                        if let Some(it) = self.items.iter_mut().find(|i| i.key == k) {
+                            it.size = sz;
+                        }
+                    } else {
+                        for it in &mut self.items {
+                            it.size = sz;
+                        }
+                    }
+                    self.save();
+                }
+                MenuAction::NewFolder => self.create_new_item(true, None, screen),
+                MenuAction::NewDoc => self.create_new_item(false, None, screen),
+                MenuAction::NewTemplate(p) => self.create_new_item(false, Some(&p), screen),
+                MenuAction::Section(s) => {
+                    self.menu_section = s;
+                    self.context_menu = Some((pos, target_after.clone()));
+                }
+                MenuAction::AddApp(slug) => {
+                    self.add_item(slug, screen);
+                }
+                MenuAction::AddPath(raw_path) => {
+                    let expanded = if raw_path.starts_with("~/") {
+                        format!("{}/{}", system::home_dir(), &raw_path[2..])
+                    } else {
+                        raw_path
+                    };
+                    if std::path::Path::new(&expanded).exists() {
+                        self.add_item(expanded, screen);
+                    } else {
+                        self.show_toast("Path does not exist");
                     }
                 }
-                "select" => {
-                    self.selected_icon = target;
-                    self.select_all = false;
+                MenuAction::Wallpaper => {
+                    let _ = launch_settings_page("--personalization");
                 }
-                "new_folder" => self.create_new_item(true),
-                "new_doc" => self.create_new_item(false),
-                "terminal" => {
-                    launch_external(AppId::Terminal);
+                MenuAction::Display => {
+                    let _ = launch_settings_page("--display");
                 }
-                "wallpaper" => {
-                    if launch_settings_page("--personalization") {
-                        self.show_toast("Opening wallpaper settings…");
-                    }
+                MenuAction::Screenshot => {
+                    let _ = launch_external(AppId::Screenshot);
                 }
-                "settings" => {
-                    launch_external(AppId::Settings);
+                MenuAction::ThisPc => {
+                    let _ = launch_external(AppId::ThisPc);
                 }
-                "screenshot" => {
-                    launch_external(AppId::Screenshot);
-                    self.show_toast("Screenshot saved in Pictures");
-                }
-                "drives" => {
-                    launch_external(AppId::ThisPc);
-                }
-                "refresh" => {
-                    self.select_all = false;
-                    self.selected_icon = None;
+                MenuAction::Refresh => {
+                    self.installed = scan_desktop_apps();
+                    self.scan_desktop(screen);
                     self.show_toast("Desktop refreshed");
                 }
-                _ => {}
+                MenuAction::Back => {
+                    self.menu_section = MenuSection::Main;
+                    self.context_menu = Some((pos, target_after.clone()));
+                }
             }
         }
     }
@@ -631,86 +1239,165 @@ impl DesktopApp {
 
 impl eframe::App for DesktopApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        if now != self.last_tick {
-            self.last_tick = now;
-            let old_desktop_light = self.prefs.desktop_light();
+        let now_unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+        if now_unix.saturating_sub(self.last_tick) >= 1 {
+            let old_light = self.prefs.desktop_light();
             self.prefs = system::load_prefs();
-            if self.prefs.desktop_light() != old_desktop_light {
+            if self.prefs.desktop_light() != old_light {
                 theme::apply_mode(ctx, self.prefs.desktop_light());
             }
-            let scale = (self.prefs.ui_scale as f32 / 100.0).clamp(0.75, 2.0);
-            if (self.applied_scale - scale).abs() > 0.001 {
-                ctx.set_zoom_factor(scale);
-                self.applied_scale = scale;
-            }
+            self.last_tick = now_unix;
+            self.scan_desktop(ctx.screen_rect());
         }
-        if let Some((_, at)) = &self.toast {
-            if at.elapsed() > Duration::from_secs(4) {
+
+        let scale = (self.prefs.ui_scale as f32 / 100.0).clamp(0.75, 2.0);
+        if (scale - self.applied_scale).abs() > 0.001 {
+            ctx.set_zoom_factor(scale);
+            self.applied_scale = scale;
+        }
+
+        if let Some((_, ref time)) = self.toast {
+            if time.elapsed() > Duration::from_secs(4) {
                 self.toast = None;
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_millis(500));
             }
         }
-        // Repaint once a second to pick up wallpaper, accent and scale changes
-        // from Infinity Settings. When idle, CPU use stays low.
-        ctx.request_repaint_after(Duration::from_secs(1));
 
-        egui::CentralPanel::default()
-            .frame(egui::Frame::none())
-            .show(ctx, |ui| {
-                let screen = ui.max_rect();
-                self.paint_wallpaper(ctx, ui.painter(), screen);
+        ctx.request_repaint_after(std::time::Duration::from_secs(1));
 
-                // Clicking the desktop closes the context menu and clears the
-                // selection. Right-clicking opens the desktop menu.
-                let bg = ui.interact(screen, egui::Id::new("desktop-bg"), egui::Sense::click());
-                if bg.clicked() {
-                    self.context_menu = None;
-                    self.selected_icon = None;
-                    self.select_all = false;
-                }
-                if bg.secondary_clicked() {
-                    let pos = ctx
-                        .input(|i| i.pointer.interact_pos())
-                        .unwrap_or_else(|| Pos2::new(screen.center().x, screen.center().y));
-                    self.context_menu = Some((pos, None));
-                    self.selected_icon = None;
-                    self.select_all = false;
-                }
+        let screen = ctx.screen_rect();
 
-                self.draw_desktop_icons(ui, ctx, screen);
-            });
+        if self.context_menu.is_none() && self.selected.is_some() && ctx.input(|i| i.key_pressed(egui::Key::Delete)) {
+            if let Some(k) = self.selected.take() {
+                self.remove_item(&k);
+                self.show_toast("Item removed");
+            }
+        }
 
-        // Context menu floats above the desktop icons.
-        self.draw_context_menu(ctx, ctx.screen_rect());
+        egui::CentralPanel::default().frame(egui::Frame::none()).show(ctx, |ui| {
+            let painter = ui.painter();
+            self.paint_wallpaper(ctx, painter, screen);
 
-        // Small desktop toast (for example after moving an icon).
-        if let Some((msg, _)) = &self.toast {
-            let msg = msg.clone();
-            let screen = ctx.screen_rect();
+            let bg_resp = ui.interact(screen, egui::Id::new("desktop-bg"), egui::Sense::click());
+            if bg_resp.clicked() {
+                self.context_menu = None;
+                self.selected = None;
+                self.selected_file = None;
+            }
+            if bg_resp.secondary_clicked() {
+                let pos = bg_resp.interact_pointer_pos().unwrap_or_else(|| screen.center());
+                self.installed = scan_desktop_apps();
+                self.context_menu = Some((pos, None));
+                self.menu_section = MenuSection::Main;
+                self.selected = None;
+            }
+
+            self.draw_desktop_icons(ui, ctx, screen);
+        });
+
+        self.draw_context_menu(ctx, screen);
+
+        if let Some((ref msg, _)) = self.toast {
             let pal = theme::palette(self.prefs.menus_light());
-            egui::Area::new(egui::Id::new("desktop-toast"))
+            egui::Area::new(egui::Id::new("desktop_toast_area"))
+                .fixed_pos(Pos2::new(screen.right() - 330.0, screen.bottom() - TASKBAR_H - 74.0))
                 .order(egui::Order::Tooltip)
-                .fixed_pos(Pos2::new(
-                    screen.right() - 330.0,
-                    screen.bottom() - TASKBAR_H - 74.0,
-                ))
                 .show(ctx, |ui| {
                     egui::Frame::none()
                         .fill(pal.acrylic)
-                        .rounding(Rounding::same(10.0))
                         .stroke(Stroke::new(1.0, pal.border_strong))
-                        .inner_margin(egui::Margin::symmetric(14.0, 10.0))
+                        .rounding(Rounding::same(10.0))
+                        .inner_margin(egui::Margin::symmetric(14.0, 8.0))
                         .show(ui, |ui| {
-                            ui.set_width(300.0);
-                            ui.label(RichText::new(msg).size(12.5).color(pal.text));
+                            ui.label(egui::RichText::new(msg).color(pal.text).size(13.0));
                         });
                 });
         }
     }
 }
+
+fn scan_desktop_files_in(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut files = Vec::new();
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                if !name.starts_with('.') {
+                    files.push(path);
+                }
+            }
+        }
+    }
+    files.sort_by(|a, b| {
+        let a_dir = a.is_dir();
+        let b_dir = b.is_dir();
+        if a_dir != b_dir {
+            b_dir.cmp(&a_dir)
+        } else {
+            let a_name = a.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+            let b_name = b.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+            a_name.cmp(&b_name)
+        }
+    });
+    if files.len() > 60 {
+        files.truncate(60);
+    }
+    files
+}
+
+fn scan_desktop_files() -> Vec<std::path::PathBuf> {
+    let desktop = std::path::PathBuf::from(format!("{}/Desktop", system::home_dir()));
+    scan_desktop_files_in(&desktop)
+}
+
+fn scan_templates_in(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut tpls = Vec::new();
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_file() {
+                if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                    if !name.starts_with('.') {
+                        tpls.push(path);
+                    }
+                }
+            }
+        }
+    }
+    tpls.sort_by(|a, b| {
+        let a_name = a.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+        let b_name = b.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+        a_name.cmp(&b_name)
+    });
+    if tpls.len() > 8 {
+        tpls.truncate(8);
+    }
+    tpls
+}
+
+fn scan_templates() -> Vec<std::path::PathBuf> {
+    let templates_dir = std::path::PathBuf::from(format!("{}/Templates", system::home_dir()));
+    scan_templates_in(&templates_dir)
+}
+
+fn split_stem_ext(filename: &str) -> (String, String) {
+    if let Some(idx) = filename.rfind('.') {
+        if idx > 0 {
+            return (filename[..idx].to_string(), filename[idx..].to_string());
+        }
+    }
+    (filename.to_string(), "".to_string())
+}
+
+fn candidate_name(dir: &str, stem: &str, ext: &str, index: usize) -> String {
+    if index == 1 {
+        format!("{dir}/{stem}{ext}")
+    } else {
+        format!("{dir}/{stem} {index}{ext}")
+    }
+}
+
 
 fn main() -> eframe::Result<()> {
     // Make sure every shell spawned in a terminal tab sees a color-capable TERM.
@@ -743,4 +1430,79 @@ fn main() -> eframe::Result<()> {
             Ok(Box::new(DesktopApp::new(cc)))
         }),
     )
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_escape_unescape_key() {
+        let original = "key_with\\backslash_and\nnewline";
+        let escaped = escape_key(original);
+        let unescaped = unescape_key(&escaped);
+        assert_eq!(original, unescaped);
+    }
+
+    #[test]
+    fn test_format_and_parse_items() {
+        let items = vec![
+            DeskItem { key: "a".to_string(), x: 10.0f32, y: 20.0f32, size: 48.0f32 },
+            DeskItem { key: "b".to_string(), x: 30.0f32, y: 40.0f32, size: 64.0f32 },
+        ];
+        let formatted = format_items(&items);
+        let parsed = parse_items(&formatted);
+        assert_eq!(items.len(), parsed.len());
+        assert_eq!(items[0].key, parsed[0].key);
+        assert_eq!(items[0].x, parsed[0].x);
+        assert_eq!(items[0].y, parsed[0].y);
+        assert_eq!(items[0].size, parsed[0].size);
+    }
+
+    #[test]
+    fn test_clamp_icon_size() {
+        assert_eq!(clamp_icon_size(20.0f32), 36.0f32);
+        assert_eq!(clamp_icon_size(50.0f32), 50.0f32);
+        assert_eq!(clamp_icon_size(150.0f32), 110.0f32);
+    }
+
+    #[test]
+    fn test_free_slot_and_item_rect() {
+        let items = vec![
+            DeskItem { key: "a".to_string(), x: 0.0f32, y: 0.0f32, size: 40.0f32 }
+        ];
+        let bound = Rect { min: Pos2 { x: 0.0f32, y: 0.0f32 }, max: Pos2 { x: 200.0f32, y: 200.0f32 } };
+        let slot = free_slot(&items, bound);
+        let rect = item_rect(&items[0]);
+        assert!(rect.max.x > rect.min.x);
+        assert!(slot.x >= bound.min.x);
+    }
+    #[test]
+    fn test_candidate_naming() {
+        assert_eq!(candidate_name("/home/user/Desktop", "New Folder", "", 1), "/home/user/Desktop/New Folder");
+        assert_eq!(candidate_name("/home/user/Desktop", "New Folder", "", 2), "/home/user/Desktop/New Folder 2");
+        assert_eq!(candidate_name("/home/user/Desktop", "Document", ".txt", 1), "/home/user/Desktop/Document.txt");
+        assert_eq!(candidate_name("/home/user/Desktop", "Document", ".txt", 3), "/home/user/Desktop/Document 3.txt");
+    }
+
+    #[test]
+    fn test_desktop_scan_filtering() {
+        let tmp = std::env::temp_dir().join(format!("infinity_desk_test_{}", uuid_simple()));
+        let _ = fs::create_dir_all(&tmp);
+        let _ = fs::write(tmp.join("visible.txt"), b"");
+        let _ = fs::write(tmp.join(".hidden.txt"), b"");
+        let _ = fs::create_dir_all(tmp.join("subdir"));
+
+        let files = scan_desktop_files_in(&tmp);
+        assert_eq!(files.len(), 2);
+        // dirs first check
+        assert!(files[0].is_dir());
+        assert!(files[1].is_file());
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    fn uuid_simple() -> u64 {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos() as u64
+    }
 }

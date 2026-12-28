@@ -15,6 +15,13 @@
 //! logged or printed. Accounts without a usable password (the live image
 //! user has none) are told about it and the lock is not started, so the user
 //! is never trapped on a lock screen they cannot open.
+//!
+//! Keyboard input is handled by dynamically loading `libxkbcommon` via `dlopen`.
+//! It uses the compositor's XKB keymap to support system layouts, including
+//! AltGr, dead-key composition, Caps Lock indicators, and key repeat; if the
+//! library is unavailable, it falls back to a built-in US keymap. The UI
+//! layout is flow-based, ensuring elements remain visible and non-overlapping
+//! across both small and large display resolutions.
 
 use std::collections::HashMap;
 use std::fs;
@@ -206,6 +213,180 @@ mod pam {
     }
 }
 
+mod xkb {
+    use std::ffi::CString;
+    use std::os::raw::{c_char, c_int, c_void};
+    use std::ptr;
+
+    #[derive(Debug, Clone, Copy)]
+    pub enum Action { Submit, Escape, Backspace, DeleteWord, ClearAll, Up, Down }
+
+    #[derive(Debug, Clone)]
+    pub enum KeyOutcome { None, Text(String), Action(Action) }
+
+    pub struct Keyboard {
+        handle: *mut c_void,
+        ctx: *mut c_void,
+        keymap: *mut c_void,
+        state: *mut c_void,
+        comp_table: *mut c_void,
+        comp_state: *mut c_void,
+        xkb_context_unref: unsafe extern "C" fn(*mut c_void),
+        xkb_keymap_unref: unsafe extern "C" fn(*mut c_void),
+        xkb_state_unref: unsafe extern "C" fn(*mut c_void),
+        xkb_state_update_mask: unsafe extern "C" fn(*mut c_void, u32, u32, u32, u32, u32, u32),
+        xkb_state_mod_name_is_active: unsafe extern "C" fn(*mut c_void, *const c_char, u32) -> c_int,
+        xkb_state_key_get_one_sym: unsafe extern "C" fn(*mut c_void, u32) -> u32,
+        xkb_state_key_get_utf8: unsafe extern "C" fn(*mut c_void, u32, *mut c_char, usize) -> c_int,
+        xkb_keymap_key_repeats: unsafe extern "C" fn(*mut c_void, u32) -> c_int,
+        xkb_compose_table_unref: unsafe extern "C" fn(*mut c_void),
+        xkb_compose_state_unref: unsafe extern "C" fn(*mut c_void),
+        xkb_compose_state_feed: unsafe extern "C" fn(*mut c_void, u32) -> c_int,
+        xkb_compose_state_get_status: unsafe extern "C" fn(*mut c_void) -> c_int,
+        xkb_compose_state_get_utf8: unsafe extern "C" fn(*mut c_void, *mut c_char, usize) -> c_int,
+        xkb_compose_state_reset: unsafe extern "C" fn(*mut c_void),
+    }
+
+    impl Keyboard {
+        pub fn from_keymap_string(text: &str) -> Option<Self> {
+            let lib = unsafe { libc::dlopen(b"libxkbcommon.so.0\0".as_ptr() as _, libc::RTLD_NOW | libc::RTLD_LOCAL) };
+            if lib.is_null() { return None; }
+
+            macro_rules! sym { ($n:expr) => {{
+                // SAFETY: Caller must ensure `lib` is a valid handle obtained via `dlopen`.
+                let s = libc::dlsym(lib, concat!($n, "\0").as_ptr() as _);
+                if s.is_null() { libc::dlclose(lib); return None; }
+                s
+            }}}
+
+            unsafe {
+                let xkb_context_new: unsafe extern "C" fn(u32) -> *mut c_void = std::mem::transmute(sym!("xkb_context_new"));
+                let ctx = xkb_context_new(0);
+                if ctx.is_null() { libc::dlclose(lib); return None; }
+
+                let cstr = match CString::new(text) { Ok(c) => c, Err(_) => { let unref: unsafe extern "C" fn(*mut c_void) = std::mem::transmute(sym!("xkb_context_unref")); unref(ctx); libc::dlclose(lib); return None; } };
+                let xkb_keymap_new_from_string: unsafe extern "C" fn(*mut c_void, *const c_char, u32, u32) -> *mut c_void = std::mem::transmute(sym!("xkb_keymap_new_from_string"));
+                let keymap = xkb_keymap_new_from_string(ctx, cstr.as_ptr(), 1, 0);
+                if keymap.is_null() { 
+                    let unref: unsafe extern "C" fn(*mut c_void) = std::mem::transmute(sym!("xkb_context_unref"));
+                    unref(ctx); libc::dlclose(lib); return None; 
+                }
+
+                let xkb_state_new: unsafe extern "C" fn(*mut c_void) -> *mut c_void = std::mem::transmute(sym!("xkb_state_new"));
+                let state = xkb_state_new(keymap);
+                if state.is_null() { 
+                    let ku: unsafe extern "C" fn(*mut c_void) = std::mem::transmute(sym!("xkb_keymap_unref"));
+                    let cu: unsafe extern "C" fn(*mut c_void) = std::mem::transmute(sym!("xkb_context_unref"));
+                    ku(keymap); cu(ctx); libc::dlclose(lib); return None; 
+                }
+
+                let locale = std::env::var("LC_ALL").or(std::env::var("LC_CTYPE")).or(std::env::var("LANG")).unwrap_or_else(|_| "en_US.UTF-8".into());
+                let l_cstr = CString::new(locale).unwrap_or_else(|_| CString::new("en_US.UTF-8").unwrap());
+                let comp_table: unsafe extern "C" fn(*mut c_void, *const c_char, u32) -> *mut c_void = std::mem::transmute(sym!("xkb_compose_table_new_from_locale"));
+                let ct = comp_table(ctx, l_cstr.as_ptr(), 0);
+                let cs = if !ct.is_null() {
+                    let csn: unsafe extern "C" fn(*mut c_void, u32) -> *mut c_void = std::mem::transmute(sym!("xkb_compose_state_new"));
+                    csn(ct, 0)
+                } else { ptr::null_mut() };
+
+                Some(Self {
+                    handle: lib, ctx, keymap, state, comp_table: ct, comp_state: cs,
+                    xkb_context_unref: std::mem::transmute(sym!("xkb_context_unref")),
+                    xkb_keymap_unref: std::mem::transmute(sym!("xkb_keymap_unref")),
+                    xkb_state_unref: std::mem::transmute(sym!("xkb_state_unref")),
+                    xkb_state_update_mask: std::mem::transmute(sym!("xkb_state_update_mask")),
+                    xkb_state_mod_name_is_active: std::mem::transmute(sym!("xkb_state_mod_name_is_active")),
+                    xkb_state_key_get_one_sym: std::mem::transmute(sym!("xkb_state_key_get_one_sym")),
+                    xkb_state_key_get_utf8: std::mem::transmute(sym!("xkb_state_key_get_utf8")),
+                    xkb_keymap_key_repeats: std::mem::transmute(sym!("xkb_keymap_key_repeats")),
+                    xkb_compose_table_unref: std::mem::transmute(sym!("xkb_compose_table_unref")),
+                    xkb_compose_state_unref: std::mem::transmute(sym!("xkb_compose_state_unref")),
+                    xkb_compose_state_feed: std::mem::transmute(sym!("xkb_compose_state_feed")),
+                    xkb_compose_state_get_status: std::mem::transmute(sym!("xkb_compose_state_get_status")),
+                    xkb_compose_state_get_utf8: std::mem::transmute(sym!("xkb_compose_state_get_utf8")),
+                    xkb_compose_state_reset: std::mem::transmute(sym!("xkb_compose_state_reset")),
+                })
+            }
+        }
+
+        pub fn update_modifiers(&mut self, d: u32, l: u32, lo: u32, g: u32) {
+            // SAFETY: FFI call with valid pointers
+            unsafe { (self.xkb_state_update_mask)(self.state, d, l, lo, 0, 0, g) }
+        }
+
+        pub fn caps_lock(&self) -> bool {
+            // SAFETY: FFI call with valid pointers
+            unsafe { (self.xkb_state_mod_name_is_active)(self.state, b"Lock\0".as_ptr() as _, 4) == 1 }
+        }
+
+        pub fn reset_compose(&mut self) {
+            if !self.comp_state.is_null() { unsafe { (self.xkb_compose_state_reset)(self.comp_state) } }
+        }
+
+        fn is_valid_text(s: &str) -> Option<String> {
+            let s = s.trim_matches(|c: char| c < ' ' || c == '\x7f');
+            if s.is_empty() { None } else { Some(s.to_string()) }
+        }
+
+        pub fn key(&mut self, evdev: u32) -> KeyOutcome {
+            let sym = unsafe { (self.xkb_state_key_get_one_sym)(self.state, evdev + 8) };
+            
+            // Check for restricted modifiers: Mod1 (Alt) must not output text
+            let mod1 = unsafe { (self.xkb_state_mod_name_is_active)(self.state, b"Mod1\0".as_ptr() as _, 8) == 1 };
+            
+            match sym {
+                0xff0d | 0xff8d => KeyOutcome::Action(Action::Submit),
+                0xff1b => KeyOutcome::Action(Action::Escape),
+                0xff08 => KeyOutcome::Action(Action::Backspace),
+                0xff52 => KeyOutcome::Action(Action::Up),
+                0xff54 => KeyOutcome::Action(Action::Down),
+                _ if mod1 => KeyOutcome::None,
+                _ => {
+                    let ctrl = unsafe { (self.xkb_state_mod_name_is_active)(self.state, b"Control\0".as_ptr() as _, 8) == 1 };
+                    if ctrl {
+                        return match sym { 0x75 | 0x55 => KeyOutcome::Action(Action::ClearAll), 0x77 | 0x57 => KeyOutcome::Action(Action::DeleteWord), _ => KeyOutcome::None };
+                    }
+
+                    if !self.comp_state.is_null() && ((0xfe50..=0xfe6f).contains(&sym) || unsafe { (self.xkb_compose_state_get_status)(self.comp_state) == 1 }) {
+                        unsafe { (self.xkb_compose_state_feed)(self.comp_state, sym) };
+                        match unsafe { (self.xkb_compose_state_get_status)(self.comp_state) } {
+                            1 => KeyOutcome::None,
+                            2 => {
+                                let mut buf = [0u8; 64];
+                                let len = unsafe { (self.xkb_compose_state_get_utf8)(self.comp_state, buf.as_mut_ptr() as _, 64) };
+                                let res = if len > 0 { Self::is_valid_text(String::from_utf8_lossy(&buf[..len.min(63) as usize]).as_ref()) } else { None };
+                                self.reset_compose();
+                                res.map(KeyOutcome::Text).unwrap_or(KeyOutcome::None)
+                            },
+                            _ => { self.reset_compose(); KeyOutcome::None },
+                        }
+                    } else {
+                        let mut buf = [0u8; 64];
+                        let len = unsafe { (self.xkb_state_key_get_utf8)(self.state, evdev + 8, buf.as_mut_ptr() as _, 64) };
+                        if len < 1 || len > 64 { KeyOutcome::None }
+                        else { Self::is_valid_text(String::from_utf8_lossy(&buf[..len as usize]).as_ref()).map(KeyOutcome::Text).unwrap_or(KeyOutcome::None) }
+                    }
+                }
+            }
+        }
+
+        pub fn key_repeats(&self, evdev: u32) -> bool { unsafe { (self.xkb_keymap_key_repeats)(self.keymap, evdev + 8) != 0 } }
+    }
+
+    impl Drop for Keyboard {
+        fn drop(&mut self) {
+            unsafe {
+                if !self.comp_state.is_null() { (self.xkb_compose_state_unref)(self.comp_state) };
+                if !self.comp_table.is_null() { (self.xkb_compose_table_unref)(self.comp_table) };
+                (self.xkb_state_unref)(self.state);
+                (self.xkb_keymap_unref)(self.keymap);
+                (self.xkb_context_unref)(self.ctx);
+                libc::dlclose(self.handle);
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Account lookup
 // ---------------------------------------------------------------------------
@@ -270,13 +451,55 @@ fn is_live_boot() -> bool {
         && std::path::Path::new("/mnt/live-ro/usr/bin/infinity-session").exists()
 }
 
-/// Shared rectangle of the "Enter Desktop" button on the live gate.
-fn enter_button_rect(w: u32, h: u32) -> (f32, f32, f32, f32) {
-    let wf = w as f32;
-    let hf = h as f32;
-    let bw = (wf * 0.22).clamp(180.0, 260.0);
-    let bh = (hf * 0.064).clamp(40.0, 52.0);
-    (((wf - bw) / 2.0).round(), (hf * 0.55).round(), bw, bh)
+/// Shrink text size to fit max_w, then truncate char-safely.
+fn fit_text(font: &FontArc, text: &str, size: f32, max_w: f32, min_size: f32) -> (String, f32) {
+    let mut current_size = size;
+    while current_size >= min_size {
+        if measure_text(font, text, current_size) <= max_w {
+            return (text.to_string(), current_size);
+        }
+        current_size -= 1.0;
+    }
+    let mut s = String::new();
+    let ellipsis = "…";
+    for c in text.chars() {
+        let test = format!("{}{}", s, c);
+        if measure_text(font, &format!("{}{}", test, ellipsis), min_size) > max_w { break; }
+        s.push(c);
+    }
+    s.push_str(ellipsis);
+    (s, min_size)
+}
+
+/// Draw text centered at (cx, baseline) within max_w using fit_text.
+fn draw_text_fitted_centered(pixmap: &mut Pixmap, font: &FontArc, text: &str, size: f32, min_size: f32, cx: f32, baseline: f32, max_w: f32, color: [u8; 3], alpha: f32) {
+    let (t, s) = fit_text(font, text, size, max_w, min_size);
+    draw_text_centered(pixmap, font, &t, s, cx, baseline, color, alpha);
+}
+
+/// Word wrap text into a vector of strings, max_lines, with ellipsis on last.
+fn wrap_text(font: &FontArc, text: &str, size: f32, max_w: f32, max_lines: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let mut current_line = String::new();
+    for word in words {
+        let test = if current_line.is_empty() { word.to_string() } else { format!("{} {}", current_line, word) };
+        if measure_text(font, &test, size) <= max_w {
+            current_line = test;
+        } else {
+            if !current_line.is_empty() { lines.push(current_line); }
+            current_line = word.to_string();
+        }
+    }
+    if !current_line.is_empty() { lines.push(current_line); }
+    if lines.len() > max_lines {
+        lines.truncate(max_lines);
+        if let Some(last) = lines.last_mut() {
+            let candidate = format!("{}…", last);
+            *last = fit_text(font, &candidate, size, max_w, size).0;
+        }
+    }
+    lines
 }
 
 // ---------------------------------------------------------------------------
@@ -522,7 +745,8 @@ fn draw_line(pixmap: &mut Pixmap, x1: f32, y1: f32, x2: f32, y2: f32, t: f32, rg
     pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
 }
 
-struct LoginLayout {
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LoginLayout {
     pub card: (f32, f32, f32, f32),
     pub avatar: (f32, f32, f32),
     pub user_baseline: f32,
@@ -535,54 +759,188 @@ struct LoginLayout {
     pub lock_row: (f32, f32, f32, f32),
     pub restart_row: (f32, f32, f32, f32),
     pub shutdown_row: (f32, f32, f32, f32),
+    pub enter_btn: (f32, f32, f32, f32),
+    pub clock_size: f32,
+    pub clock_baseline: f32,
+    pub date_size: f32,
+    pub date_pill: (f32, f32, f32, f32),
+    pub title_size: f32,
+    pub title_baseline: f32,
+    pub subtitle_size: f32,
+    pub subtitle_baseline: f32,
+    pub user_size: f32,
+    pub caps_baseline: Option<f32>,
+    pub msg_baseline: f32,
+    pub hint_baseline: f32,
 }
 
-fn login_layout(w: u32, h: u32, shake_dx: f32) -> LoginLayout {
+pub fn login_layout(w: u32, h: u32, shake_dx: f32, live_bypass: bool, caps_lock: bool) -> LoginLayout {
     let wf = w as f32;
     let hf = h as f32;
+
+    let scale = (hf / 720.0).clamp(0.65, 1.25);
+
+    // Card center x must strictly track (w/2 + shake_dx) so card center = w/2 when shake_dx = 0
     let cx = wf / 2.0 + shake_dx;
-    let avatar_r = (hf * 0.055).clamp(34.0, 56.0);
-    let avatar_cy = hf * 0.40;
-    let user_baseline = avatar_cy + avatar_r + 36.0;
-    let box_w = (wf * 0.36).clamp(280.0, 440.0);
-    let box_h = (hf * 0.072).clamp(46.0, 58.0);
-    let box_x = cx - box_w / 2.0;
-    let box_y = user_baseline + 18.0;
-    let eye = (box_x + box_w - 42.0, box_y + 6.0, 36.0, box_h - 12.0);
-    let submit_h = (hf * 0.065).clamp(44.0, 52.0);
-    let submit = (box_x, box_y + box_h + 12.0, box_w, submit_h);
-    let card_w = (box_w + 96.0).min(wf * 0.94);
-    let card = (
-        cx - card_w / 2.0,
-        avatar_cy - avatar_r - 24.0,
-        card_w,
-        (submit.1 + submit.3 + 54.0) - (avatar_cy - avatar_r - 24.0),
-    );
-    let power = (wf - 46.0, hf - 46.0, 22.0);
+
+    let max_pw = (wf - 48.0).max(180.0);
+    let pw_w = (wf * 0.36).clamp(180.0, 420.0).min(max_pw);
+    let card_w = (pw_w + 80.0).clamp(220.0, (wf - 24.0).max(220.0)).min(wf.max(220.0));
+    let card_x = cx - card_w / 2.0;
+
+    // Unanchored stack vertical sizing
+    let clock_size = (hf * 0.12 * scale).clamp(32.0, 110.0);
+    let date_size = (15.0 * scale).clamp(11.0, 18.0);
+    let date_h = (26.0 * scale).clamp(18.0, 30.0);
+    let date_gap = (8.0 * scale).clamp(4.0, 10.0);
+    let card_gap = (10.0 * scale).clamp(6.0, 14.0);
+
+    let avatar_r = ((hf * 0.045).clamp(24.0, 48.0) * scale).clamp(20.0, 48.0);
+    let avatar_top_pad = (12.0 * scale).clamp(8.0, 16.0);
+    let avatar_cy_rel = avatar_top_pad + avatar_r;
+    let avatar_bottom_rel = avatar_cy_rel + avatar_r;
+
+    let user_size = (18.0 * scale).clamp(14.0, 22.0);
+    let user_gap = (14.0 * scale).clamp(8.0, 18.0);
+    let user_baseline_rel = avatar_bottom_rel + user_gap;
+
+    let pw_box_gap = (10.0 * scale).clamp(6.0, 14.0);
+    let pw_box_y_rel = user_baseline_rel + pw_box_gap;
+    let pw_box_h = ((hf * 0.06).clamp(34.0, 44.0) * scale).clamp(30.0, 44.0);
+
+    let show_caps = caps_lock && !live_bypass;
+    let caps_gap = (18.0 * scale).clamp(15.0, 22.0);
+    let caps_baseline_rel = if show_caps { Some(pw_box_y_rel + pw_box_h + caps_gap) } else { None };
+
+    let submit_gap = (10.0 * scale).clamp(6.0, 12.0);
+    let caps_submit_gap = (16.0 * scale).clamp(12.0, 20.0);
+    let submit_y_rel = match caps_baseline_rel {
+        Some(cb) => cb + caps_submit_gap,
+        None => pw_box_y_rel + pw_box_h + submit_gap,
+    };
+    let submit_h = pw_box_h;
+
+    let title_size = (26.0 * scale).clamp(20.0, 34.0);
+    let title_gap = (16.0 * scale).clamp(10.0, 22.0);
+    let title_baseline_rel = avatar_bottom_rel + title_gap;
+
+    let subtitle_size = (15.0 * scale).clamp(12.0, 18.0);
+    let subtitle_gap = (16.0 * scale).clamp(12.0, 20.0);
+    let subtitle_baseline_rel = title_baseline_rel + subtitle_gap;
+
+    let enter_btn_gap = (10.0 * scale).clamp(6.0, 14.0);
+    let enter_btn_y_rel = subtitle_baseline_rel + enter_btn_gap;
+    let enter_btn_h = submit_h;
+
+    let active_btn_bottom_rel = if live_bypass {
+        enter_btn_y_rel + enter_btn_h
+    } else {
+        submit_y_rel + submit_h
+    };
+
+    let msg_gap = (16.0 * scale).clamp(10.0, 20.0);
+    let msg_baseline_rel = active_btn_bottom_rel + msg_gap;
+
+    let hint_gap = (18.0 * scale).clamp(12.0, 22.0);
+    let hint_baseline_rel = msg_baseline_rel + hint_gap;
+
+    let card_bottom_pad = (12.0 * scale).clamp(8.0, 16.0);
+    let card_h = hint_baseline_rel + card_bottom_pad;
+
+    // Distribute vertical slack so the clock+card stack is nicely centered vertically
+    let stack_h = clock_size + date_gap + date_h + card_gap + card_h;
+    let slack = (hf - stack_h).max(0.0);
+
+    let min_top = (hf * 0.03).clamp(6.0, 24.0);
+    let clock_top = min_top + slack * 0.28;
+    let clock_baseline = clock_top + clock_size;
+
+    let date_y = clock_baseline + date_gap;
+    let date_pill = (0.0, date_y, 0.0, date_h);
+    let date_pill_bottom = date_y + date_h;
+
+    let card_top = date_pill_bottom + card_gap;
+    let card = (card_x, card_top, card_w, card_h);
+
+    let avatar_cy = card_top + avatar_cy_rel;
+    let user_baseline = card_top + user_baseline_rel;
+    let pw_box_y = card_top + pw_box_y_rel;
+    let box_x = cx - pw_w / 2.0;
+    let pw_box = (box_x, pw_box_y, pw_w, pw_box_h);
+    let eye = (box_x + pw_w - 40.0, pw_box_y + 4.0, 34.0, pw_box_h - 8.0);
+
+    let caps_baseline = caps_baseline_rel.map(|cb| card_top + cb);
+
+    let submit_y = card_top + submit_y_rel;
+    let submit = (box_x, submit_y, pw_w, submit_h);
+
+    let title_baseline = card_top + title_baseline_rel;
+    let subtitle_baseline = card_top + subtitle_baseline_rel;
+
+    let enter_w = (wf * 0.22).clamp(180.0, 280.0).min(card_w - 32.0).max(80.0_f32.min(card_w - 16.0));
+    let enter_btn_x = cx - enter_w / 2.0;
+    let enter_btn_y = card_top + enter_btn_y_rel;
+    let enter_btn = (enter_btn_x, enter_btn_y, enter_w, enter_btn_h);
+
+    let msg_baseline = card_top + msg_baseline_rel;
+    let hint_baseline = card_top + hint_baseline_rel;
+
+    let (final_pw_box, final_eye, final_submit, final_enter_btn) = if live_bypass {
+        (
+            enter_btn,
+            (enter_btn.0 + enter_btn.2 - 40.0, enter_btn.1 + 4.0, 34.0, enter_btn.3 - 8.0),
+            enter_btn,
+            enter_btn,
+        )
+    } else {
+        (pw_box, eye, submit, submit)
+    };
+
+    // Power Circle & Power Menu (Bottom Right)
+    let power_r = 20.0;
+    let power_cx = wf - 36.0;
+    let power_cy = hf - 36.0;
+    let power = (power_cx, power_cy, power_r);
+
     let menu_w = 210.0;
     let menu_h = 192.0;
-    let menu_x = (wf - 226.0).clamp(10.0, (wf - menu_w - 10.0).max(10.0));
+    let menu_x = (wf - 220.0).clamp(10.0, (wf - menu_w - 10.0).max(10.0));
     let menu_y = (hf - 250.0).clamp(10.0, (hf - menu_h - 10.0).max(10.0));
     let power_menu = (menu_x, menu_y, menu_w, menu_h);
+
     let row_w = menu_w - 16.0;
     let row_h = 42.0;
     let sleep_row = (menu_x + 8.0, menu_y + 8.0, row_w, row_h);
     let lock_row = (menu_x + 8.0, menu_y + 52.0, row_w, row_h);
     let restart_row = (menu_x + 8.0, menu_y + 96.0, row_w, row_h);
     let shutdown_row = (menu_x + 8.0, menu_y + 140.0, row_w, row_h);
+
     LoginLayout {
         card,
         avatar: (cx, avatar_cy, avatar_r),
         user_baseline,
-        pw_box: (box_x, box_y, box_w, box_h),
-        eye,
-        submit,
+        pw_box: final_pw_box,
+        eye: final_eye,
+        submit: final_submit,
         power,
         power_menu,
         sleep_row,
         lock_row,
         restart_row,
         shutdown_row,
+        enter_btn: final_enter_btn,
+        clock_size,
+        clock_baseline,
+        date_size,
+        date_pill,
+        title_size,
+        title_baseline,
+        subtitle_size,
+        subtitle_baseline,
+        user_size,
+        caps_baseline,
+        msg_baseline,
+        hint_baseline,
     }
 }
 
@@ -659,28 +1017,11 @@ fn make_background(w: u32, h: u32, wallpaper: Option<&str>, light: bool) -> Vec<
 }
 
 struct Look {
-    username: String,
-    password_len: usize,
-    error: Option<String>,
-    notice: Option<String>,
-    busy: bool,
-    clock: String,
-    date: String,
-    accent: [u8; 3],
-    wallpaper: Option<String>,
-    login_mode: bool,
-    live_bypass: bool,
-    light: bool,
-    show_password: bool,
-    password_text: String,
-    shake_dx: f32,
-    power_open: bool,
-    power_sel: Option<usize>,
-    pointer: (f64, f64),
-    success_t: f32,
-    press_t: f32,
-    caret_on: bool,
-    anim_ms: u32,
+    username: String, password_len: usize, error: Option<String>, notice: Option<String>, busy: bool,
+    clock: String, date: String, accent: [u8; 3], wallpaper: Option<String>, login_mode: bool,
+    live_bypass: bool, light: bool, show_password: bool, password_text: String, shake_dx: f32,
+    power_open: bool, power_sel: Option<usize>, pointer: (f64, f64), success_t: f32, press_t: f32,
+    caret_on: bool, anim_ms: u32, caps_lock: bool,
 }
 
 fn render_surface(
@@ -713,43 +1054,22 @@ fn render_surface(
     };
 
     let dy = -70.0 * look.success_t;
-    let layout = login_layout(w, h, look.shake_dx);
-
-    // Clock and date prominence
-    let clock_size = (hf * 0.16).clamp(44.0, 140.0);
-    let date_size = (hf * 0.036).clamp(16.0, 30.0);
-    let clock_baseline = hf * 0.175 + dy;
-
-    if !look.light {
-        // Soft shadow for clock in dark theme
-        if let Some(font) = font_bold.as_ref().or(font_reg.as_ref()) {
-            draw_text_centered(&mut pixmap, font, &look.clock, clock_size, cx + 2.0, clock_baseline + 2.0, [0, 0, 0], 0.4);
-        }
-    }
+    let layout = login_layout(wf as u32, hf as u32, look.shake_dx, look.live_bypass, look.caps_lock);
     if let Some(font) = font_bold.as_ref().or(font_reg.as_ref()) {
-        draw_text_centered(&mut pixmap, font, &look.clock, clock_size, cx, clock_baseline, text, 1.0);
+        let (clk_text, clk_sz) = fit_text(font, &look.clock, layout.clock_size, wf - 32.0, layout.clock_size * 0.5);
+        if !look.light { draw_text_fitted_centered(&mut pixmap, font, &clk_text, clk_sz, clk_sz * 0.5, cx + 2.0, layout.clock_baseline + dy + 2.0, wf - 32.0, [0, 0, 0], 0.4); }
+        draw_text_fitted_centered(&mut pixmap, font, &clk_text, clk_sz, clk_sz * 0.5, cx, layout.clock_baseline + dy, wf - 32.0, text, 1.0);
     }
-
-    // Date pill
     if let Some(font) = font_reg {
-        let date_w = measure_text(font, &look.date, date_size);
-        let pill_w = date_w + 32.0;
-        let pill_h = date_size + 12.0;
-        let pill_x = cx - pill_w / 2.0;
-        let pill_y = clock_baseline + clock_size * 0.35 + 10.0;
-        fill_rounded_rect(&mut pixmap, pill_x, pill_y, pill_w, pill_h, pill_h / 2.0, card_rgba);
-        stroke_rounded_rect(&mut pixmap, pill_x, pill_y, pill_w, pill_h, pill_h / 2.0, 1.0, card_border);
-        draw_text_centered(&mut pixmap, font, &look.date, date_size, cx, pill_y + pill_h / 2.0 + date_size * 0.35, dim, 1.0);
+        let (d_text, _) = fit_text(font, &look.date, layout.date_size, wf - 32.0, layout.date_size * 0.5);
+        let pill_w = (measure_text(font, &d_text, layout.date_size) + 32.0).min(wf - 32.0);
+        let (py, ph) = (layout.date_pill.1 + dy, layout.date_pill.3);
+        fill_rounded_rect(&mut pixmap, cx - pill_w / 2.0, py, pill_w, ph, ph / 2.0, card_rgba);
+        stroke_rounded_rect(&mut pixmap, cx - pill_w / 2.0, py, pill_w, ph, ph / 2.0, 1.0, card_border);
+        draw_text_fitted_centered(&mut pixmap, font, &d_text, layout.date_size, layout.date_size * 0.5, cx, py + ph / 2.0 + layout.date_size * 0.35, pill_w - 16.0, dim, 1.0);
     }
 
-    // Card
-    let raw_card = if look.live_bypass {
-        let (_, by, _, bh) = enter_button_rect(w, h);
-        (layout.card.0, layout.card.1, layout.card.2, (by + bh + 64.0 - layout.card.1).max(layout.card.3))
-    } else {
-        layout.card
-    };
-    let card = (raw_card.0, raw_card.1 + dy, raw_card.2, raw_card.3);
+    let card = (layout.card.0, layout.card.1 + dy, layout.card.2, layout.card.3);
 
     // Soft shadow for card
     fill_rounded_rect(&mut pixmap, card.0, card.1 + 10.0, card.2, card.3, 18.0, [0, 0, 0, 60]);
@@ -770,70 +1090,36 @@ fn render_surface(
     }
 
     if look.live_bypass {
-        let title_size = (hf * 0.045).clamp(24.0, 38.0);
-        let user_y = layout.user_baseline + dy;
+        let (ccx, ccardw) = (card.0 + card.2 / 2.0, card.2 - 32.0);
         if let Some(font) = font_bold.as_ref().or(font_reg.as_ref()) {
-            draw_text_centered(&mut pixmap, font, "Welcome to Infinity OS", title_size, cx, user_y, text, 1.0);
+            draw_text_fitted_centered(&mut pixmap, font, "Welcome to Infinity OS", layout.title_size, layout.title_size * 0.5, ccx, layout.title_baseline + dy, ccardw, text, 1.0);
+            draw_text_fitted_centered(&mut pixmap, font, &format!("Live session — {}", look.username), layout.subtitle_size, layout.subtitle_size * 0.5, ccx, layout.subtitle_baseline + dy, ccardw, dim, 1.0);
         }
-        if let Some(font) = font_reg {
-            draw_text_centered(&mut pixmap, font, &format!("Live session — {}", look.username), (hf * 0.030).clamp(14.0, 22.0), cx, user_y + title_size * 1.2, dim, 1.0);
-        }
-
-        let (bx, by_raw, bw, bh) = enter_button_rect(w, h);
-        let by = by_raw + dy;
+        let (bx, by, bw, bh) = (layout.enter_btn.0, layout.enter_btn.1 + dy, layout.enter_btn.2, layout.enter_btn.3);
         let press_shrink = look.press_t * 3.0;
-        let btn_rect = (bx + look.shake_dx + press_shrink, by + press_shrink, bw - press_shrink * 2.0, bh - press_shrink * 2.0);
-
+        let btn_rect = (bx + press_shrink, by + press_shrink, bw - press_shrink * 2.0, bh - press_shrink * 2.0);
         let hover = (look.pointer.0 as f32) >= bx && (look.pointer.0 as f32) < bx + bw && (look.pointer.1 as f32) >= by && (look.pointer.1 as f32) < by + bh;
-        let fill_col = if hover {
-            [accent[0].saturating_add(25), accent[1].saturating_add(25), accent[2].saturating_add(25), 255]
-        } else {
-            [accent[0], accent[1], accent[2], 255]
-        };
-
-        if hover {
-            stroke_rounded_rect(&mut pixmap, bx + look.shake_dx - 2.0, by - 2.0, bw + 4.0, bh + 4.0, 10.0, 1.0, [accent[0], accent[1], accent[2], 220]);
-        }
-        fill_rounded_rect(&mut pixmap, btn_rect.0, btn_rect.1, btn_rect.2, btn_rect.3, (8.0 - press_shrink).max(4.0), fill_col);
-
-        let btn_size = (hf * 0.030).clamp(15.0, 21.0);
+        if hover { stroke_rounded_rect(&mut pixmap, bx - 2.0, by - 2.0, bw + 4.0, bh + 4.0, 10.0, 1.0, [accent[0], accent[1], accent[2], 220]); }
+        fill_rounded_rect(&mut pixmap, btn_rect.0, btn_rect.1, btn_rect.2, btn_rect.3, 8.0, if hover { [accent[0].saturating_add(25), accent[1].saturating_add(25), accent[2].saturating_add(25), 255] } else { [accent[0], accent[1], accent[2], 255] });
         if let Some(font) = font_bold.as_ref().or(font_reg.as_ref()) {
-            let label = "Enter Desktop";
-            let tw = measure_text(font, label, btn_size);
-            let text_cx = btn_rect.0 + btn_rect.2 / 2.0 - 10.0;
-            draw_text_centered(&mut pixmap, font, label, btn_size, text_cx, btn_rect.1 + btn_rect.3 / 2.0 + btn_size * 0.35, [10, 12, 18], 1.0);
-            // Drawn right-arrow after text
-            let arrow_x = text_cx + tw / 2.0 + 12.0;
-            let arrow_y = btn_rect.1 + btn_rect.3 / 2.0;
-            draw_line(&mut pixmap, arrow_x - 6.0, arrow_y, arrow_x + 6.0, arrow_y, 2.0, [10, 12, 18, 255]);
-            draw_line(&mut pixmap, arrow_x + 6.0, arrow_y, arrow_x + 1.0, arrow_y - 4.0, 2.0, [10, 12, 18, 255]);
-            draw_line(&mut pixmap, arrow_x + 6.0, arrow_y, arrow_x + 1.0, arrow_y + 4.0, 2.0, [10, 12, 18, 255]);
+            let (label, btn_text_h) = fit_text(font, "Enter Desktop", layout.subtitle_size, bw - 48.0, 12.0);
+            let tw = measure_text(font, &label, btn_text_h);
+            let tcx = btn_rect.0 + btn_rect.2 / 2.0 - 10.0;
+            draw_text_centered(&mut pixmap, font, &label, btn_text_h, tcx, btn_rect.1 + btn_rect.3 / 2.0 + btn_text_h * 0.35, [10, 12, 18], 1.0);
+            let (ax, ay) = (tcx + tw / 2.0 + 12.0, btn_rect.1 + btn_rect.3 / 2.0);
+            for (dx, dy) in [(0.0, 0.0), (1.0, -4.0), (1.0, 4.0)] { draw_line(&mut pixmap, ax - 6.0 + (if dx == 0.0 {0.0} else {12.0}), ay, ax + 6.0 - (if dx==0.0 {0.0} else {5.0}), ay + dy, 2.0, [10, 12, 18, 255]); }
         }
-
-        if let Some(font) = font_reg {
-            let hint = if look.success_t > 0.0 {
-                "Welcome to your desktop"
-            } else {
-                "Live session — no password needed. Press Enter or click Enter Desktop."
-            };
-            draw_text_centered(&mut pixmap, font, hint, 12.0, cx, by + bh + 30.0, faint, 1.0);
-        }
-        if let Some(err) = look.error.as_deref() {
-            if let Some(font) = font_reg {
-                draw_text_centered(&mut pixmap, font, err, 13.0, cx, by + bh + 54.0, [error_col[0], error_col[1], error_col[2]], 1.0);
-            }
-        } else if let Some(not) = look.notice.as_deref() {
-            if let Some(font) = font_reg {
-                draw_text_centered(&mut pixmap, font, not, 13.0, cx, by + bh + 54.0, [accent[0], accent[1], accent[2]], 1.0);
-            }
-        }
+        let mut render_msg = |text: &str, y: f32, col: [u8; 3]| if let Some(f) = font_reg { draw_text_fitted_centered(&mut pixmap, f, text, 13.0, 10.0, ccx, y, ccardw, col, 1.0); };
+        if let Some(err) = look.error.as_deref() { render_msg(err, layout.msg_baseline + dy, [error_col[0], error_col[1], error_col[2]]); }
+        else if let Some(not) = look.notice.as_deref() { render_msg(not, layout.msg_baseline + dy, accent); }
+        let hint = if look.success_t > 0.0 { "Welcome to your desktop" } else { "Live session — no password needed." };
+        let h_y = layout.hint_baseline + dy;
+        let lines = wrap_text(font_reg.as_ref().unwrap(), hint, 12.0, ccardw, 2);
+        for (i, line) in lines.iter().enumerate().rev() { render_msg(line, h_y - (lines.len() - 1 - i) as f32 * 15.0, faint); }
     } else {
         if let Some(font) = font_reg {
-            let user_size = (hf * 0.030).clamp(16.0, 24.0);
-            draw_text_centered(&mut pixmap, font, &look.username, user_size, cx + look.shake_dx, layout.user_baseline + dy, text, 1.0);
+            draw_text_fitted_centered(&mut pixmap, font, &look.username, layout.user_size, layout.user_size * 0.5, cx, layout.user_baseline + dy, card.2 - 32.0, text, 1.0);
         }
-
-        // Password field
         let pw_y = layout.pw_box.1 + dy;
         let border_color = if look.error.is_some() {
             error_col
@@ -855,8 +1141,7 @@ fn render_surface(
                 "Password".to_string()
             } else if look.show_password {
                 let text = &look.password_text;
-                let start = text.len().saturating_sub(28);
-                text[start..].to_string()
+                text.chars().rev().take(28).collect::<Vec<char>>().into_iter().rev().collect()
             } else {
                 "•".repeat(look.password_len.min(28))
             };
@@ -883,15 +1168,22 @@ fn render_surface(
         let eye_y = layout.eye.1 + dy;
         let eye_hover = layout.eye.0 <= look.pointer.0 as f32 && (look.pointer.0 as f32) < layout.eye.0 + layout.eye.2 &&
                         eye_y <= look.pointer.1 as f32 && (look.pointer.1 as f32) < eye_y + layout.eye.3;
-        if eye_hover {
-            fill_rounded_rect(&mut pixmap, layout.eye.0, eye_y, layout.eye.2, layout.eye.3, 6.0, [faint[0], faint[1], faint[2], 60]);
-        }
-        let eye_cx = layout.eye.0 + layout.eye.2 / 2.0;
-        let eye_cy = eye_y + layout.eye.3 / 2.0;
+        if eye_hover { fill_rounded_rect(&mut pixmap, layout.eye.0, eye_y, layout.eye.2, layout.eye.3, 6.0, [faint[0], faint[1], faint[2], 60]); }
+        let (eye_cx, eye_cy) = (layout.eye.0 + layout.eye.2 / 2.0, eye_y + layout.eye.3 / 2.0);
         stroke_circle(&mut pixmap, eye_cx, eye_cy, 7.0, 1.8, [dim[0], dim[1], dim[2], 255]);
         fill_circle(&mut pixmap, eye_cx, eye_cy, 2.8, [dim[0], dim[1], dim[2], 255]);
-        if !look.show_password {
-            draw_line(&mut pixmap, eye_cx - 6.0, eye_cy - 6.0, eye_cx + 6.0, eye_cy + 6.0, 1.8, [dim[0], dim[1], dim[2], 255]);
+        if !look.show_password { draw_line(&mut pixmap, eye_cx - 6.0, eye_cy - 6.0, eye_cx + 6.0, eye_cy + 6.0, 1.8, [dim[0], dim[1], dim[2], 255]); }
+
+        if let Some(cb) = layout.caps_baseline {
+            if let Some(font) = font_reg.as_ref() {
+                let (l, c) = if look.light { ([254, 243, 199, 255], [146, 64, 14]) } else { ([69, 26, 3, 220], [252, 211, 77]) };
+                let tw = measure_text(font, "Caps Lock is on", 12.5);
+                let (w, h) = (tw + 24.0, 20.0);
+                let card = layout.card;
+                let center_x = card.0 + card.2 / 2.0;
+                fill_rounded_rect(&mut pixmap, center_x - w / 2.0, cb + dy - 15.0, w, h, 10.0, l);
+                draw_text_centered(&mut pixmap, font, "Caps Lock is on", 12.5, center_x, cb + dy - 15.0 + h / 2.0 + 4.0, c, 1.0);
+            }
         }
 
         // Prominent Sign in / Unlock submit button (under password box)
@@ -948,30 +1240,11 @@ fn render_surface(
             }
         }
 
-        // Error / Notice line
-        let msg_y = sub_y + sub_h + 22.0;
-        if let Some(err) = look.error.as_deref() {
-            if let Some(font) = font_reg {
-                draw_text_centered(&mut pixmap, font, err, 13.0, cx, msg_y, [error_col[0], error_col[1], error_col[2]], 1.0);
-            }
-        } else if let Some(not) = look.notice.as_deref() {
-            if let Some(font) = font_reg {
-                draw_text_centered(&mut pixmap, font, not, 13.0, cx, msg_y, [accent[0], accent[1], accent[2]], 1.0);
-            }
-        }
-
-        // Hint at card bottom
         if let Some(font) = font_reg {
-            let hint = if look.success_t > 0.0 {
-                "Welcome"
-            } else if look.busy {
-                "Checking..."
-            } else if look.login_mode {
-                "Press Enter to sign in"
-            } else {
-                "Press Enter to unlock"
-            };
-            draw_text_centered(&mut pixmap, font, hint, 12.0, cx, card.1 + card.3 - 16.0, faint, 1.0);
+            if let Some(err) = look.error.as_deref() { draw_text_fitted_centered(&mut pixmap, font, err, 13.0, 10.0, cx, layout.msg_baseline + dy, card.2 - 32.0, [error_col[0], error_col[1], error_col[2]], 1.0); }
+            else if let Some(not) = look.notice.as_deref() { draw_text_fitted_centered(&mut pixmap, font, not, 13.0, 10.0, cx, layout.msg_baseline + dy, card.2 - 32.0, accent, 1.0); }
+            let hint = if look.success_t > 0.0 { "Welcome" } else if look.busy { "Checking..." } else if look.login_mode { "Press Enter to sign in" } else { "Press Enter to unlock" };
+            draw_text_fitted_centered(&mut pixmap, font, hint, 12.0, 10.0, cx, layout.hint_baseline + dy, card.2 - 32.0, faint, 1.0);
         }
     }
 
@@ -1131,6 +1404,13 @@ struct State {
     finished: bool,
     unlocked: bool,
     shift: bool,
+    caps_lock: bool,
+    xkb: Option<xkb::Keyboard>,
+    repeat_rate: u32,
+    repeat_delay_ms: u32,
+    held: Option<(u32, std::time::Instant)>,
+    mods_depressed: u32,
+    mods_locked: u32,
     password: String,
     error: Option<String>,
     busy: bool,
@@ -1251,148 +1531,133 @@ impl State {
         });
     }
 
-    fn key_pressed(&mut self, raw_key: u32) {
-        if self.unlocked || self.success_at.is_some() {
-            return;
-        }
-        let code = raw_key.saturating_sub(8);
-        if code == 1 {
-            if self.power_open {
-                self.power_open = false;
-                self.power_sel = None;
-            } else {
-                self.password.clear();
-                self.error = None;
-                self.notice = None;
-                self.show_password = false;
+}
+
+fn delete_word(s: &mut String) {
+    *s = s.trim_end().to_string();
+    let end = s.rfind(|c: char| c == ' ').map(|i| i + 1).unwrap_or(0);
+    s.truncate(end);
+    *s = s.trim_end().to_string();
+}
+
+impl State {
+    fn apply_outcome(&mut self, outcome: xkb::KeyOutcome, _raw: u32) -> bool {
+        if self.unlocked { return false; }
+        match outcome {
+            xkb::KeyOutcome::Text(s) => {
+                if self.live_bypass { return false; }
+                for ch in s.chars() {
+                    if self.password.chars().count() < 128 { self.password.push(ch); }
+                }
+                self.error = None; self.notice = None; self.dirty = true; true
             }
-            self.dirty = true;
-            return;
-        }
-        if self.power_open {
-            match code {
-                103 => {
-                    self.power_sel = Some(match self.power_sel {
-                        Some(i) => (i + 3) % 4,
-                        None => 3,
-                    });
-                    self.dirty = true;
-                    return;
+            xkb::KeyOutcome::Action(action) => match action {
+                xkb::Action::Backspace | xkb::Action::DeleteWord => {
+                if self.live_bypass { return false; }
+                match action {
+                    xkb::Action::Backspace => { self.password.pop(); },
+                    xkb::Action::DeleteWord => delete_word(&mut self.password),
+                    _ => unreachable!(),
+                };
+                self.error = None; self.notice = None; self.dirty = true; true
+            }
+            xkb::Action::ClearAll => {
+                if self.live_bypass { return false; }
+                self.password.clear(); self.error = None; self.notice = None; self.dirty = true; false
+            }
+                xkb::Action::Escape => {
+                    if self.power_open { self.power_open = false; self.power_sel = None; }
+                    else { self.password.clear(); self.error = None; self.notice = None; self.show_password = false; }
+                    self.dirty = true; false
                 }
-                108 => {
-                    self.power_sel = Some(match self.power_sel {
-                        Some(i) => (i + 1) % 4,
-                        None => 0,
-                    });
-                    self.dirty = true;
-                    return;
-                }
-                28 | 96 => {
-                    if let Some(idx) = self.power_sel {
-                        self.activate_power(idx);
-                    } else {
-                        self.power_open = false;
+                xkb::Action::Up | xkb::Action::Down => {
+                    if self.power_open {
+                        self.power_sel = Some(match (action, self.power_sel) {
+                            (xkb::Action::Up, None) => 3, (xkb::Action::Up, Some(i)) => (i + 3) % 4,
+                            (xkb::Action::Down, None) => 0, (xkb::Action::Down, Some(i)) => (i + 1) % 4,
+                            _ => 0
+                        });
                         self.dirty = true;
                     }
-                    return;
+                    false
                 }
+                xkb::Action::Submit => {
+                    if self.power_open { if let Some(idx) = self.power_sel { self.activate_power(idx); } else { self.power_open = false; } }
+                    else { self.submit(); }
+                    false
+                }
+            },
+            xkb::KeyOutcome::None => false,
+        }
+    }
+
+    fn key_pressed(&mut self, raw: u32) {
+        if self.unlocked || self.success_at.is_some() { return; }
+        let outcome = if let Some(ref mut x) = self.xkb { x.key(raw) } else { self.fallback_key(raw) };
+        let repeatable = self.apply_outcome(outcome, raw);
+        let xkb_repeats = self.xkb.as_ref().map_or(repeatable, |x| x.key_repeats(raw));
+        if repeatable && xkb_repeats && self.repeat_rate > 0 && self.repeat_delay_ms > 0 {
+            self.held = Some((raw, std::time::Instant::now() + std::time::Duration::from_millis(self.repeat_delay_ms as u64)));
+        } else { self.held = None; }
+    }
+
+    fn key_released(&mut self, raw: u32) { if self.held.as_ref().map_or(false, |h| h.0 == raw) { self.held = None; } }
+
+    fn process_repeat(&mut self) {
+        let (raw, deadline) = match self.held { Some(h) => h, None => return };
+        if self.repeat_rate == 0 { self.held = None; return; }
+        if std::time::Instant::now() >= deadline {
+            let outcome = if let Some(ref mut x) = self.xkb { x.key(raw) } else { self.fallback_key(raw) };
+            if !self.apply_outcome(outcome, raw) { self.held = None; }
+            else { self.held = Some((raw, std::time::Instant::now() + std::time::Duration::from_millis(1000 / self.repeat_rate as u64))); }
+        }
+    }
+
+    fn fallback_key(&mut self, raw_key: u32) -> xkb::KeyOutcome {
+        let code = raw_key.saturating_sub(8);
+        if code == 1 { return xkb::KeyOutcome::Action(xkb::Action::Escape); }
+        if self.power_open {
+            match code {
+                103 => return xkb::KeyOutcome::Action(xkb::Action::Up),
+                108 => return xkb::KeyOutcome::Action(xkb::Action::Down),
+                28 | 96 => return xkb::KeyOutcome::Action(xkb::Action::Submit),
                 _ => {}
             }
         }
-        if code == 28 || code == 96 {
-            self.submit();
-            return;
-        }
-        if self.login_mode && self.live_bypass {
-            return;
-        }
         match code {
-            14 => {
-                if !self.password.is_empty() {
-                    self.password.pop();
-                    self.error = None;
-                    self.notice = None;
-                    self.dirty = true;
-                }
-            }
-            _ => {
-                if let Some(ch) = key_char(code, self.shift) {
-                    if self.password.len() < 128 {
-                        self.password.push(ch);
-                        self.error = None;
-                        self.notice = None;
-                        self.dirty = true;
-                    }
-                }
-            }
+            28 | 96 => xkb::KeyOutcome::Action(xkb::Action::Submit),
+            _ if self.live_bypass => xkb::KeyOutcome::None,
+            _ if (self.mods_depressed & 4) != 0 => match code {
+                22 => xkb::KeyOutcome::Action(xkb::Action::ClearAll),
+                17 => xkb::KeyOutcome::Action(xkb::Action::DeleteWord),
+                _ => xkb::KeyOutcome::None,
+            },
+            _ if (self.mods_depressed & 8) != 0 => xkb::KeyOutcome::None,
+            14 => xkb::KeyOutcome::Action(xkb::Action::Backspace),
+            _ => match key_char(code, self.shift, self.caps_lock) {
+                Some(c) => xkb::KeyOutcome::Text(c.to_string()),
+                None => xkb::KeyOutcome::None,
+            },
         }
+    }
+    fn repeat_deadline(&self) -> Option<std::time::Instant> {
+        self.held.map(|(_, instant)| instant)
     }
 }
 
-/// Evdev key code (key value minus 8) to a character for the US layout.
-fn key_char(code: u32, shift: bool) -> Option<char> {
-    let pair: (char, char) = match code {
-        2 => ('1', '!'),
-        3 => ('2', '@'),
-        4 => ('3', '#'),
-        5 => ('4', '$'),
-        6 => ('5', '%'),
-        7 => ('6', '^'),
-        8 => ('7', '&'),
-        9 => ('8', '*'),
-        10 => ('9', '('),
-        11 => ('0', ')'),
-        12 => ('-', '_'),
-        13 => ('=', '+'),
-        16 => ('q', 'Q'),
-        17 => ('w', 'W'),
-        18 => ('e', 'E'),
-        19 => ('r', 'R'),
-        20 => ('t', 'T'),
-        21 => ('y', 'Y'),
-        22 => ('u', 'U'),
-        23 => ('i', 'I'),
-        24 => ('o', 'O'),
-        25 => ('p', 'P'),
-        26 => ('[', '{'),
-        27 => (']', '}'),
-        30 => ('a', 'A'),
-        31 => ('s', 'S'),
-        32 => ('d', 'D'),
-        33 => ('f', 'F'),
-        34 => ('g', 'G'),
-        35 => ('h', 'H'),
-        36 => ('j', 'J'),
-        37 => ('k', 'K'),
-        38 => ('l', 'L'),
-        39 => (';', ':'),
-        40 => ('\'', '"'),
-        41 => ('`', '~'),
-        43 => ('\\', '|'),
-        44 => ('z', 'Z'),
-        45 => ('x', 'X'),
-        46 => ('c', 'C'),
-        47 => ('v', 'V'),
-        48 => ('b', 'B'),
-        49 => ('n', 'N'),
-        50 => ('m', 'M'),
-        51 => (',', '<'),
-        52 => ('.', '>'),
-        53 => ('/', '?'),
-        57 => (' ', ' '),
-        71 => ('7', '7'),
-        72 => ('8', '8'),
-        73 => ('9', '9'),
-        75 => ('4', '4'),
-        76 => ('5', '5'),
-        77 => ('6', '6'),
-        79 => ('1', '1'),
-        80 => ('2', '2'),
-        81 => ('3', '3'),
-        82 => ('0', '0'),
+fn key_char(code: u32, shift: bool, caps: bool) -> Option<char> {
+    let is_alpha = (16..=25).contains(&code) || (30..=38).contains(&code) || (44..=50).contains(&code);
+    let shift_state = if is_alpha { shift ^ caps } else { shift };
+    let pair = match code {
+        2 => ('1', '!'), 3 => ('2', '@'), 4 => ('3', '#'), 5 => ('4', '$'), 6 => ('5', '%'), 7 => ('6', '^'), 8 => ('7', '&'), 9 => ('8', '*'), 10 => ('9', '('), 11 => ('0', ')'), 12 => ('-', '_'), 13 => ('=', '+'),
+        16 => ('q', 'Q'), 17 => ('w', 'W'), 18 => ('e', 'E'), 19 => ('r', 'R'), 20 => ('t', 'T'), 21 => ('y', 'Y'), 22 => ('u', 'U'), 23 => ('i', 'I'), 24 => ('o', 'O'), 25 => ('p', 'P'), 26 => ('[', '{'), 27 => (']', '}'),
+        30 => ('a', 'A'), 31 => ('s', 'S'), 32 => ('d', 'D'), 33 => ('f', 'F'), 34 => ('g', 'G'), 35 => ('h', 'H'), 36 => ('j', 'J'), 37 => ('k', 'K'), 38 => ('l', 'L'), 39 => (';', ':'), 40 => ('\'', '"'), 41 => ('`', '~'), 43 => ('\\', '|'),
+        44 => ('z', 'Z'), 45 => ('x', 'X'), 46 => ('c', 'C'), 47 => ('v', 'V'), 48 => ('b', 'B'), 49 => ('n', 'N'), 50 => ('m', 'M'), 51 => (',', '<'), 52 => ('.', '>'), 53 => ('/', '?'), 57 => (' ', ' '),
+        83 => ('.', '.'), 78 => ('+', '+'), 74 => ('-', '-'), 55 => ('*', '*'), 98 => ('/', '/'),
+        71 => ('7', '7'), 72 => ('8', '8'), 73 => ('9', '9'), 75 => ('4', '4'), 76 => ('5', '5'), 77 => ('6', '6'), 79 => ('1', '1'), 80 => ('2', '2'), 81 => ('3', '3'), 82 => ('0', '0'),
         _ => return None,
     };
-    Some(if shift { pair.1 } else { pair.0 })
+    Some(if shift_state { pair.1 } else { pair.0 })
 }
 
 /// Create a shared-memory buffer with the given ARGB8888 pixels.
@@ -1527,6 +1792,7 @@ fn render_all(state: &mut State, shm: &wl_shm::WlShm, qh: &QueueHandle<State>) {
         press_t,
         caret_on: (state.started.elapsed().as_millis() / 530) % 2 == 0,
         anim_ms: state.started.elapsed().as_millis() as u32,
+        caps_lock: state.caps_lock,
     };
     let fonts = (state.font_reg.clone(), state.font_bold.clone());
     let mut changed = false;
@@ -1692,7 +1958,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                 let mut zone = 0u8;
                 let (w, h) = state.pointer_size;
                 if w > 0 && h > 0 {
-                    let layout = login_layout(w, h, 0.0);
+                    let layout = login_layout(w, h, 0.0, state.live_bypass, state.caps_lock);
                     let (px, py) = state.pointer;
                     let (pcx, pcy, pr) = layout.power;
                     let power_rect = (pcx - pr, pcy - pr, 2.0 * pr, 2.0 * pr);
@@ -1719,7 +1985,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                             zone = 6;
                         } else if point_in(px, py, layout.submit) {
                             zone = 7;
-                        } else if state.login_mode && state.live_bypass && point_in(px, py, enter_button_rect(w, h)) {
+                        } else if state.login_mode && state.live_bypass && point_in(px, py, layout.enter_btn) {
                             zone = 8;
                         }
                     }
@@ -1740,7 +2006,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                     }
                     let (w, h) = state.pointer_size;
                     if w > 0 && h > 0 {
-                        let layout = login_layout(w, h, 0.0);
+                        let layout = login_layout(w, h, 0.0, state.live_bypass, state.caps_lock);
                         let (px, py) = state.pointer;
 
                         // Check power button (circle bbox)
@@ -1776,7 +2042,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                             return;
                         }
 
-                        if state.login_mode && state.live_bypass {
+                        if state.login_mode && state.live_bypass && point_in(px, py, layout.enter_btn) {
                             state.begin_success();
                             return;
                         }
@@ -1800,31 +2066,44 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
 }
 
 impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
-    fn event(
-        state: &mut Self,
-        _keyboard: &wl_keyboard::WlKeyboard,
-        event: wl_keyboard::Event,
-        _: &(),
-        _: &Connection,
-        _qh: &QueueHandle<Self>,
-    ) {
+    fn event(state: &mut Self, _kbd: &wl_keyboard::WlKeyboard, event: wl_keyboard::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        use wl_keyboard::Event;
         match event {
-            wl_keyboard::Event::Key {
-                key,
-                state: WEnum::Value(key_state),
-                ..
-            } => {
-                if key_state == wl_keyboard::KeyState::Pressed {
-                    state.key_pressed(key);
+            Event::Keymap { format: WEnum::Value(wl_keyboard::KeymapFormat::XkbV1), fd, size } if size > 0 => {
+                let addr = unsafe { libc::mmap(std::ptr::null_mut(), size as usize, libc::PROT_READ, libc::MAP_SHARED, fd.as_raw_fd(), 0) };
+                if addr != libc::MAP_FAILED {
+                    let slice = unsafe { std::slice::from_raw_parts(addr as *const u8, size as usize) };
+                    let end = slice.iter().position(|&b| b == 0).unwrap_or(size as usize);
+                    let s = String::from_utf8_lossy(&slice[..end]).to_string();
+                    state.xkb = xkb::Keyboard::from_keymap_string(&s);
+                    if state.xkb.is_some() { log("keyboard: keymap loaded"); } else { log("keyboard: fallback US table"); }
+                    unsafe { libc::munmap(addr, size as usize); }
                 }
             }
-            wl_keyboard::Event::Modifiers {
-                mods_depressed, ..
-            } => {
+            Event::Enter { .. } => {}
+            Event::Leave { .. } => { state.held = None; state.xkb.as_mut().map(|k| k.reset_compose()); }
+            Event::Key { key, state: WEnum::Value(s), .. } => match s {
+                wl_keyboard::KeyState::Pressed => state.key_pressed(key),
+                wl_keyboard::KeyState::Released => state.key_released(key),
+                _ => {},
+            },
+            Event::Modifiers { mods_depressed, mods_latched, mods_locked, group, .. } => {
+                state.mods_depressed = mods_depressed;
+                state.mods_locked = mods_locked;
+                let old_caps = state.caps_lock;
+                if let Some(xkb) = &mut state.xkb {
+                    xkb.update_modifiers(mods_depressed, mods_latched, mods_locked, group);
+                    state.caps_lock = xkb.caps_lock();
+                } else {
+                    state.caps_lock = (mods_locked & 2) != 0;
+                }
                 state.shift = (mods_depressed & 1) != 0;
+                if old_caps != state.caps_lock { state.dirty = true; }
             }
-            // The keymap fd is closed when its OwnedFd is dropped here; the
-            // lock screen uses a fixed US layout table.
+            Event::RepeatInfo { rate, delay } => { 
+                state.repeat_rate = rate.max(0) as u32; 
+                state.repeat_delay_ms = delay.max(0) as u32; 
+            }
             _ => {}
         }
     }
@@ -2023,6 +2302,13 @@ fn main() {
         started: std::time::Instant::now(),
         power_sel: None,
         hover_zone: 0,
+        caps_lock: false,
+        xkb: None,
+        repeat_rate: 25,
+        repeat_delay_ms: 400,
+        held: None,
+        mods_depressed: 0,
+        mods_locked: 0,
     };
 
     if let Err(err) = queue.roundtrip(&mut state) {
@@ -2104,6 +2390,7 @@ fn main() {
                 }
             }
         }
+        state.process_repeat();
         if state.success_at.is_none() {
             let caret_phase = (state.started.elapsed().as_millis() / 530) % 2 == 0;
             if caret_phase != last_caret_phase {
@@ -2146,7 +2433,8 @@ fn main() {
                 state.dirty = true;
             }
             let timeout_ms = if shaking || pressing || animating { 16 } else { 200 };
-            let rc = unsafe { libc::poll(&mut pfd, 1, timeout_ms) };
+            let deadline = state.repeat_deadline().map(|t| t.saturating_duration_since(std::time::Instant::now()).as_millis() as i32).unwrap_or(timeout_ms);
+            let rc = unsafe { libc::poll(&mut pfd, 1, timeout_ms.min(deadline).max(1)) };
             if rc > 0 && (pfd.revents & libc::POLLIN) != 0 {
                 let _ = guard.read();
             }
@@ -2203,5 +2491,219 @@ fn main() {
                 std::thread::sleep(Duration::from_secs(3600));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+
+    #[test]
+    fn test_login_layout_all_resolutions() {
+        let resolutions = [
+            (640, 480),
+            (800, 600),
+            (1024, 600),
+            (1280, 720),
+            (1366, 768),
+            (1920, 1080),
+            (2560, 1440),
+            (3440, 1440),
+            (480, 800),
+        ];
+
+        for &(w, h) in &resolutions {
+            for &live_bypass in &[false, true] {
+                for &caps_lock in &[false, true] {
+                    let layout = login_layout(w, h, 0.0, live_bypass, caps_lock);
+                    let ctx = format!("res: {}x{}, live: {}, caps: {}", w, h, live_bypass, caps_lock);
+
+                    // Card center x within 2px of w/2 when shake_dx == 0
+                    let card_cx = layout.card.0 + layout.card.2 / 2.0;
+                    assert!(
+                        (card_cx - w as f32 / 2.0).abs() <= 2.0,
+                        "card center x ({}) near w/2 ({}) [{}]",
+                        card_cx,
+                        w as f32 / 2.0,
+                        ctx
+                    );
+
+                    // At 1920x1080 specific bounds
+                    if w == 1920 && h == 1080 {
+                        let card_bottom = layout.card.1 + layout.card.3;
+                        assert!(
+                            card_bottom > 0.55 * h as f32,
+                            "card bottom ({}) > 0.55*h ({}) [{}]",
+                            card_bottom,
+                            0.55 * h as f32,
+                            ctx
+                        );
+                        assert!(
+                            layout.clock_baseline > 0.08 * h as f32,
+                            "clock baseline ({}) > 0.08*h ({}) [{}]",
+                            layout.clock_baseline,
+                            0.08 * h as f32,
+                            ctx
+                        );
+                    }
+
+                    // 1. Card on-screen
+                    assert!(layout.card.0 >= 0.0, "card.x >= 0 ({})", ctx);
+                    assert!(layout.card.1 >= 0.0, "card.y >= 0 ({})", ctx);
+                    assert!(
+                        layout.card.0 + layout.card.2 <= w as f32 + 0.1,
+                        "card right <= w ({})",
+                        ctx
+                    );
+                    assert!(
+                        layout.card.1 + layout.card.3 <= h as f32 + 0.1,
+                        "card bottom <= h ({})",
+                        ctx
+                    );
+
+                    // 2. Date pill bottom <= card top
+                    let date_pill_bottom = layout.date_pill.1 + layout.date_pill.3;
+                    assert!(
+                        date_pill_bottom <= layout.card.1,
+                        "date pill bottom ({}) <= card top ({}) [{}]",
+                        date_pill_bottom,
+                        layout.card.1,
+                        ctx
+                    );
+
+                    // 3. Clock baseline > 0 and clock top >= 0
+                    assert!(layout.clock_baseline > 0.0, "clock_baseline > 0 ({})", ctx);
+                    let clock_top = layout.clock_baseline - layout.clock_size;
+                    assert!(clock_top >= 0.0, "clock top >= 0 ({})", ctx);
+
+                    // 4. Avatar inside card
+                    let (acx, acy, ar) = layout.avatar;
+                    assert!(acx - ar >= layout.card.0, "avatar left in card ({})", ctx);
+                    assert!(acx + ar <= layout.card.0 + layout.card.2, "avatar right in card ({})", ctx);
+                    assert!(acy - ar >= layout.card.1, "avatar top in card ({})", ctx);
+                    assert!(acy + ar <= layout.card.1 + layout.card.3, "avatar bottom in card ({})", ctx);
+
+                    // 5. Vertical ordering
+                    if live_bypass {
+                        assert!(
+                            layout.title_baseline < layout.subtitle_baseline,
+                            "title < subtitle ({})",
+                            ctx
+                        );
+                        assert!(
+                            layout.subtitle_baseline < layout.enter_btn.1,
+                            "subtitle < enter_btn top ({})",
+                            ctx
+                        );
+                    } else {
+                        assert!(
+                            layout.user_baseline < layout.pw_box.1,
+                            "user_baseline < pw_box top ({})",
+                            ctx
+                        );
+                        let pw_bottom = layout.pw_box.1 + layout.pw_box.3;
+                        if caps_lock {
+                            assert!(layout.caps_baseline.is_some(), "caps_baseline Some ({})", ctx);
+                            let cb = layout.caps_baseline.unwrap();
+                            assert!(pw_bottom <= cb, "pw_box bottom <= caps ({})", ctx);
+                            assert!(cb <= layout.submit.1, "caps <= submit top ({})", ctx);
+                        } else {
+                            assert!(layout.caps_baseline.is_none(), "caps_baseline None ({})", ctx);
+                            assert!(pw_bottom <= layout.submit.1, "pw_box bottom <= submit top ({})", ctx);
+                        }
+                    }
+
+                    // 6. Msg & Hint inside card below button
+                    let btn_bottom = if live_bypass {
+                        layout.enter_btn.1 + layout.enter_btn.3
+                    } else {
+                        layout.submit.1 + layout.submit.3
+                    };
+                    assert!(
+                        layout.msg_baseline > btn_bottom,
+                        "msg_baseline > btn_bottom ({})",
+                        ctx
+                    );
+                    assert!(
+                        layout.hint_baseline > layout.msg_baseline,
+                        "hint_baseline > msg_baseline ({})",
+                        ctx
+                    );
+                    assert!(
+                        layout.hint_baseline < layout.card.1 + layout.card.3,
+                        "hint_baseline < card bottom ({})",
+                        ctx
+                    );
+
+                    // 7. Buttons horizontally inside card
+                    assert!(
+                        layout.pw_box.0 >= layout.card.0
+                            && layout.pw_box.0 + layout.pw_box.2 <= layout.card.0 + layout.card.2,
+                        "pw_box inside card horizontal ({})",
+                        ctx
+                    );
+                    assert!(
+                        layout.submit.0 >= layout.card.0
+                            && layout.submit.0 + layout.submit.2 <= layout.card.0 + layout.card.2,
+                        "submit inside card horizontal ({})",
+                        ctx
+                    );
+                    assert!(
+                        layout.enter_btn.0 >= layout.card.0
+                            && layout.enter_btn.0 + layout.enter_btn.2 <= layout.card.0 + layout.card.2,
+                        "enter_btn inside card horizontal ({})",
+                        ctx
+                    );
+
+                    // 8. Power circle on-screen and non-overlapping card
+                    let (pcx, pcy, pr) = layout.power;
+                    assert!(pcx - pr >= 0.0 && pcx + pr <= w as f32, "power circle x on-screen ({})", ctx);
+                    assert!(pcy - pr >= 0.0 && pcy + pr <= h as f32, "power circle y on-screen ({})", ctx);
+                    let card_right = layout.card.0 + layout.card.2;
+                    let card_bottom = layout.card.1 + layout.card.3;
+                    let no_overlap = card_right < (pcx - pr) || card_bottom < (pcy - pr);
+                    assert!(no_overlap, "power circle does not overlap card ({})", ctx);
+
+                    // 9. Power menu on-screen & rows ordered inside menu
+                    let (pmx, pmy, pmw, pmh) = layout.power_menu;
+                    assert!(pmx >= 0.0 && pmx + pmw <= w as f32, "power_menu x on-screen ({})", ctx);
+                    assert!(pmy >= 0.0 && pmy + pmh <= h as f32, "power_menu y on-screen ({})", ctx);
+
+                    let rows = [
+                        layout.sleep_row,
+                        layout.lock_row,
+                        layout.restart_row,
+                        layout.shutdown_row,
+                    ];
+                    for (idx, r) in rows.iter().enumerate() {
+                        assert!(r.0 >= pmx, "row {} x >= menu x ({})", idx, ctx);
+                        assert!(r.0 + r.2 <= pmx + pmw, "row {} right <= menu right ({})", idx, ctx);
+                        assert!(r.1 >= pmy, "row {} y >= menu y ({})", idx, ctx);
+                        assert!(r.1 + r.3 <= pmy + pmh, "row {} bottom <= menu bottom ({})", idx, ctx);
+                    }
+                    assert!(layout.sleep_row.1 < layout.lock_row.1, "sleep < lock ({})", ctx);
+                    assert!(layout.lock_row.1 < layout.restart_row.1, "lock < restart ({})", ctx);
+                    assert!(layout.restart_row.1 < layout.shutdown_row.1, "restart < shutdown ({})", ctx);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod keyboard_tests {
+    use super::*;
+    #[test]
+    fn test_delete_word() {
+        let mut s = "hello world  ".to_string();
+        delete_word(&mut s);
+        assert_eq!(s, "hello");
+    }
+    #[test]
+    fn test_caps_shift_logic() {
+        assert_eq!(key_char(30, false, true), Some('A'));
+        assert_eq!(key_char(30, true, true), Some('a'));
+        assert_eq!(key_char(2, true, false), Some('!'));
+        assert_eq!(key_char(2, true, true), Some('!'));
     }
 }

@@ -45,6 +45,7 @@ pub struct DesktopPrefs {
     pub theme_desktop: String,
     pub theme_taskbar: String,
     pub theme_menus: String,
+    pub start_menu_expanded: bool,
 }
 
 impl DesktopPrefs {
@@ -107,6 +108,7 @@ impl Default for DesktopPrefs {
             theme_desktop: "system".to_string(),
             theme_taskbar: "system".to_string(),
             theme_menus: "system".to_string(),
+            start_menu_expanded: false,
         }
     }
 }
@@ -228,6 +230,9 @@ pub fn load_prefs() -> DesktopPrefs {
         theme_desktop,
         theme_taskbar,
         theme_menus,
+        start_menu_expanded: map.get("start_menu_expanded")
+            .map(|v| v == "true" || v == "1" || v == "yes")
+            .unwrap_or(false),
     }
 }
 

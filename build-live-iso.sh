@@ -205,6 +205,7 @@ install_rootfs_packages() {
   for pkg in libgl1-mesa-dri libegl1 libgles2 libgbm1 \
     mesa-vulkan-drivers mesa-va-drivers \
     labwc cage seatd udisks2 ntfs-3g exfatprogs \
+    gvfs gvfs-backends \
     libglib2.0-bin gsettings-desktop-schemas dconf-service \
     libgtk-4-1 libadwaita-1-0 polkitd; do
     chroot "${ROOTFS}" env DEBIAN_FRONTEND=noninteractive \
@@ -736,7 +737,26 @@ configure_rootfs() {
   local home="${ROOTFS}/home/live"
   mkdir -p "${home}/.config/labwc" "${home}/.config/infinity-desktop" \
     "${home}/.local/share/Trash/files" "${home}/.local/share/Trash/info" \
-    "${home}/Desktop" "${home}/Documents" "${home}/Downloads" "${home}/Pictures"
+    "${home}/Desktop" "${home}/Documents" "${home}/Downloads" \
+    "${home}/Music" "${home}/Pictures" "${home}/Public" \
+    "${home}/Templates" "${home}/Videos"
+
+  touch "${home}/Templates/Text Document.txt"
+  printf '# Markdown Document\n\n' > "${home}/Templates/Markdown Document.md"
+  printf '<!DOCTYPE html>\n<html>\n<head><title></title></head>\n<body></body>\n</html>\n' > "${home}/Templates/HTML Document.html"
+  printf '#!/bin/sh\nset -eu\n' > "${home}/Templates/Shell Script.sh"
+  chmod +x "${home}/Templates/Shell Script.sh"
+
+  cat << 'EOF' > "${home}/.config/user-dirs.dirs"
+XDG_DESKTOP_DIR="$HOME/Desktop"
+XDG_DOWNLOAD_DIR="$HOME/Downloads"
+XDG_TEMPLATES_DIR="$HOME/Templates"
+XDG_PUBLICSHARE_DIR="$HOME/Public"
+XDG_DOCUMENTS_DIR="$HOME/Documents"
+XDG_MUSIC_DIR="$HOME/Music"
+XDG_PICTURES_DIR="$HOME/Pictures"
+XDG_VIDEOS_DIR="$HOME/Videos"
+EOF
 
   # Green/red "pro Linux" terminal: user@Infinitylinux in red, the rest of the
   # prompt and command output in green.
@@ -1043,9 +1063,20 @@ install_apps() {
   # Software, Infinity File Manager, Infinity Task Manager). The PNG files
   # compiled into the binary are only a fallback: do not install them under
   # the real icon names, or they hide the original artwork (for example the
-  # Brave lion). Only the Notepad icon is installed for other apps/themes.
+  # Brave lion). Only the Notepad and Terminal icons are installed for other apps/themes.
   install -Dm0644 "${RUST_DIR}/crates/infinity-desktop/assets/notepad.png" \
     "${ROOTFS}/usr/share/icons/hicolor/512x512/apps/infinity-notepad.png"
+  # New icon artwork ships as base64 text (UTF-8-only snapshot push);
+  # decode it so hicolor gets the exact PNG the shell embeds via build.rs.
+  if [ -f "${RUST_DIR}/crates/infinity-desktop/assets/infinity-terminal.png.b64" ] && command -v base64 >/dev/null 2>&1; then
+    mkdir -p "${ROOTFS}/usr/share/icons/hicolor/256x256/apps"
+    base64 -d "${RUST_DIR}/crates/infinity-desktop/assets/infinity-terminal.png.b64" \
+      > "${ROOTFS}/usr/share/icons/hicolor/256x256/apps/infinity-terminal.png"
+    chmod 0644 "${ROOTFS}/usr/share/icons/hicolor/256x256/apps/infinity-terminal.png"
+  else
+    install -Dm0644 "${RUST_DIR}/crates/infinity-desktop/assets/infinity-terminal.png" \
+      "${ROOTFS}/usr/share/icons/hicolor/256x256/apps/infinity-terminal.png"
+  fi
 
   # Built-in desktop wallpapers (Settings -> Personalization and the desktop
   # right-click menu switch between them live).
@@ -1149,6 +1180,22 @@ EOF
     # hicolor theme (it does not rasterize SVGs at runtime), so pre-render the
     # file manager SVG into the standard PNG sizes. If rasterization is not
     # possible, the shell falls back to its bundled icon at runtime.
+    local bundled_files="${RUST_DIR}/crates/infinity-desktop/assets/files.png"
+    if [ -f "${bundled_files}.b64" ] && command -v base64 >/dev/null 2>&1; then
+      local decoded_files
+      decoded_files="$(mktemp)"
+      if base64 -d "${bundled_files}.b64" > "${decoded_files}"; then
+        bundled_files="${decoded_files}"
+      else
+        rm -f "${decoded_files}"
+        warn "could not decode bundled shining-blue files.png.b64; using bundled PNG"
+      fi
+    fi
+    if [ -f "${bundled_files}" ]; then
+      mkdir -p "${ROOTFS}/usr/share/icons/hicolor/512x512/apps"
+      install -Dm0644 "${bundled_files}" \
+        "${ROOTFS}/usr/share/icons/hicolor/512x512/apps/infinity-file-manager.png"
+    fi
     local fm_svg="${ROOTFS}/usr/share/icons/hicolor/scalable/apps/infinity-file-manager.svg"
     if [ -f "${fm_svg}" ]; then
       if command -v rsvg-convert >/dev/null 2>&1; then
@@ -1168,7 +1215,16 @@ EOF
           gtk-update-icon-cache -f -t "${ROOTFS}/usr/share/icons/hicolor" >/dev/null 2>&1 || true
         fi
       else
-        warn "rsvg-convert not installed; infinity-file-manager SVG not rasterized to PNGs (desktop shell will fall back to its bundled icon)"
+        if [ -f "${bundled_files}" ]; then
+          for size in 512 256; do
+            mkdir -p "${ROOTFS}/usr/share/icons/hicolor/${size}x${size}/apps"
+            install -Dm0644 "${bundled_files}" \
+              "${ROOTFS}/usr/share/icons/hicolor/${size}x${size}/apps/infinity-file-manager.png"
+          done
+          log "rsvg-convert not installed; bundled shining-blue installed"
+        else
+          warn "rsvg-convert not installed; infinity-file-manager SVG not rasterized to PNGs (desktop shell will fall back to its bundled icon)"
+        fi
       fi
     fi
     # System install from the full checkout: installs the icon font to
@@ -1283,7 +1339,7 @@ build_initramfs() {
   cp -L "${busybox}" "${INITRAMFS_DIR}/bin/busybox"
   local applet
   for applet in sh mount umount mkdir modprobe insmod sleep switch_root cat ls \
-    dmesg echo lsmod blkid losetup tr head find stty dd tail kill; do
+    dmesg echo lsmod blkid losetup tr head find stty dd tail kill rm setsid; do
     ln -sf /bin/busybox "${INITRAMFS_DIR}/bin/${applet}"
   done
 

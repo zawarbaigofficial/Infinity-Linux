@@ -1,39 +1,37 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# initramfs-tools hook for Infinity OS splash screen
-
+# Copyright (C) 2026 Infinity OS Contributors
+# Copy infinity-splash binary and required tools into initramfs image.
 PREREQ=""
-
-prereqs() {
-  echo "$PREREQ"
+prereqs()
+{
+    echo "$PREREQ"
 }
-
 case $1 in
-  prereqs)
+prereqs)
     prereqs
     exit 0
     ;;
 esac
 
 if [ -f /usr/share/initramfs-tools/hook-functions ]; then
-  . /usr/share/initramfs-tools/hook-functions
+    . /usr/share/initramfs-tools/hook-functions
 else
-  exit 0
+    exit 0
 fi
 
-# Copy infinity-splash executable directly
-mkdir -p "${DESTDIR}/bin"
-if [ -f /usr/bin/infinity-splash ]; then
-  cp /usr/bin/infinity-splash "${DESTDIR}/bin/infinity-splash"
-  chmod 0755 "${DESTDIR}/bin/infinity-splash"
+if [ -x /usr/bin/infinity-splash ]; then
+    mkdir -p "${DESTDIR}/bin"
+    cp -p /usr/bin/infinity-splash "${DESTDIR}/bin/infinity-splash"
+    chmod 0755 "${DESTDIR}/bin/infinity-splash"
+else
+    echo "W: infinity-splash binary not found in /usr/bin, splash disabled in initramfs" >&2
 fi
 
-# Best-effort copy helper binaries required by infinity-splash
-for tool in stty dd tail dmesg tr; do
-  cmd_path="$(command -v "$tool" 2>/dev/null || true)"
-  if [ -n "$cmd_path" ] && [ -x "$cmd_path" ]; then
-    copy_exec "$cmd_path" || true
-  fi
+for tool in stty dd tail dmesg tr sleep setsid rm; do
+    if cmd_path="$(command -v "$tool")"; then
+        copy_exec "$cmd_path" || true
+    fi
 done
 
 exit 0

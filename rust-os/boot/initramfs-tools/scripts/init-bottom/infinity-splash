@@ -1,26 +1,28 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# initramfs-tools init-bottom script to stop Infinity boot splash
-
+# Copyright (C) 2026 Infinity OS Contributors
+# Clean up and stop splash before transitioning out of initramfs.
 PREREQ=""
-
-prereqs() {
-  echo "$PREREQ"
+prereqs()
+{
+    echo "$PREREQ"
 }
-
 case $1 in
-  prereqs)
+prereqs)
     prereqs
     exit 0
     ;;
 esac
 
-# Stop initramfs splash before switching root; desktop session restarts splash if needed
-if [ -f /run/infinity-splash.pid ] && [ -x /bin/infinity-splash ]; then
-  /bin/infinity-splash stop --pidfile /run/infinity-splash.pid 2>/dev/null || true
-  if [ -w /proc/sys/kernel/printk ]; then
+# Stop splash before switch_root
+SPLASH_PIDFILE=/run/infinity-splash.pid
+if [ -f "$SPLASH_PIDFILE" ] || [ -f "${SPLASH_PIDFILE}.ready" ] || [ -x /bin/infinity-splash ]; then
+    /bin/infinity-splash stop --pidfile "$SPLASH_PIDFILE" >/dev/null 2>&1 || true
+    rm -f "$SPLASH_PIDFILE" "${SPLASH_PIDFILE}.ready"
+fi
+
+if [ -w /proc/sys/kernel/printk ]; then
     echo "4 4 1 7" > /proc/sys/kernel/printk 2>/dev/null || true
-  fi
 fi
 
 exit 0

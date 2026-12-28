@@ -83,8 +83,8 @@ impl IconKind {
     /// Icons compiled into the binary (used when no system icon exists).
     fn bundled(self) -> Option<&'static [u8]> {
         match self {
-            IconKind::Terminal => Some(include_bytes!("../assets/infinity-terminal.png")),
-            IconKind::Files => Some(include_bytes!("../assets/files.png")),
+            IconKind::Terminal => Some(include_bytes!(concat!(env!("OUT_DIR"), "/infinity-terminal.png"))),
+            IconKind::Files => Some(include_bytes!(concat!(env!("OUT_DIR"), "/files.png"))),
             IconKind::Notepad => Some(include_bytes!("../assets/notepad.png")),
             IconKind::Brave => Some(include_bytes!("../assets/brave.png")),
             IconKind::ThisPc => Some(include_bytes!("../assets/thispc.png")),
@@ -109,6 +109,7 @@ impl IconKind {
                 | IconKind::Network
                 | IconKind::Screenshot
                 | IconKind::Trash
+                | IconKind::Files
         )
     }
 }
@@ -195,10 +196,41 @@ fn desktop_icon_name(app_id: &str) -> Option<String> {
 }
 
 fn decode_resized(bytes: &[u8], w: u32, h: u32) -> Option<ColorImage> {
+    use image::GenericImageView;
     let image = image::load_from_memory(bytes).ok()?;
-    let resized = image.resize_exact(w, h, image::imageops::FilterType::Lanczos3);
-    let rgba = resized.to_rgba8();
-    let pixels = rgba.as_raw();
+    let (src_w, src_h) = image.dimensions();
+    if src_w == 0 || src_h == 0 || w == 0 || h == 0 {
+        return None;
+    }
+
+    // Premultiply alpha on the un-resized source image to avoid white/light halos
+    let mut rgba_src = image.to_rgba8();
+    for pixel in rgba_src.pixels_mut() {
+        let a = pixel[3] as u32;
+        if a == 0 {
+            pixel[0] = 0;
+            pixel[1] = 0;
+            pixel[2] = 0;
+        } else if a < 255 {
+            pixel[0] = ((pixel[0] as u32 * a + 127) / 255) as u8;
+            pixel[1] = ((pixel[1] as u32 * a + 127) / 255) as u8;
+            pixel[2] = ((pixel[2] as u32 * a + 127) / 255) as u8;
+        }
+    }
+    let dyn_src = image::DynamicImage::ImageRgba8(rgba_src);
+
+    // Preserve aspect ratio: fit inside w x h, then center on transparent target w x h canvas
+    let resized = dyn_src.resize(w, h, image::imageops::FilterType::Lanczos3);
+    let mut final_img = image::RgbaImage::new(w, h);
+    let rw = resized.width();
+    let rh = resized.height();
+    let off_x = (w.saturating_sub(rw)) / 2;
+    let off_y = (h.saturating_sub(rh)) / 2;
+    let resized_rgba = resized.to_rgba8();
+    image::imageops::overlay(&mut final_img, &resized_rgba, off_x.into(), off_y.into());
+
+    let pixels = final_img.as_raw();
+
     let total_pixels = (w * h) as usize;
     if total_pixels > 0 {
         let mut opaque_count = 0usize;
@@ -222,11 +254,12 @@ fn decode_resized(bytes: &[u8], w: u32, h: u32) -> Option<ColorImage> {
         if opaque_count == 0 || (alpha_visible as f32 / total_pixels as f32) < 0.02 {
             return None;
         }
-        if (near_white_count as f32 / opaque_count as f32) > 0.98 {
+        if (alpha_visible as f32 / total_pixels as f32) > 0.90 && (near_white_count as f32 / opaque_count as f32) > 0.98 {
             return None;
         }
     }
-    Some(ColorImage::from_rgba_unmultiplied(
+
+    Some(ColorImage::from_rgba_premultiplied(
         [w as usize, h as usize],
         pixels,
     ))
@@ -431,5 +464,44 @@ pub fn wallpaper_file(id: &str) -> Option<String> {
         Some(path)
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_decode_resized_halo_and_aspect() {
+        // Create a test 64x64 image with a dark circle on a solid white outer frame with transparent/white RGB
+        let mut img = image::RgbaImage::new(64, 64);
+        for y in 0..64 {
+            for x in 0..64 {
+                let dx = x as f32 - 32.0;
+                let dy = y as f32 - 32.0;
+                if dx*dx + dy*dy < 20.0*20.0 {
+                    // Inner dark circle
+                    img.put_pixel(x, y, image::Rgba([18, 21, 26, 255]));
+                } else {
+                    // Outer frame with alpha 0 but white RGB (simulating the bug in infinity-terminal.png)
+                    img.put_pixel(x, y, image::Rgba([254, 255, 254, 0]));
+                }
+            }
+        }
+        let mut buf = Vec::new();
+        let dyn_img = image::DynamicImage::ImageRgba8(img);
+        dyn_img.write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Png).unwrap();
+
+        // Decode and resize to 32x32
+        let color_img = decode_resized(&buf, 32, 32).expect("should decode successfully");
+        assert_eq!(color_img.size, [32, 32]);
+
+        // Check edge/transparent pixels: premultiplying should eliminate white RGB bleed,
+        // so low-alpha RGB stays near 0, not pure white (254,255,254).
+        for p in &color_img.pixels {
+            if p.a() < 10 {
+                assert!(p.r() < 10 && p.g() < 10 && p.b() < 10, "found white halo RGB bleed: {:?}", p);
+            }
+        }
     }
 }

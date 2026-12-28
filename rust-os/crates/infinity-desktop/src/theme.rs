@@ -187,6 +187,63 @@ pub fn apply_mode(ctx: &egui::Context, light: bool) {
     ctx.set_style(style);
 }
 
+pub fn apply_menu_visuals(ui: &mut egui::Ui, pal: &Palette) {
+    let mut style: egui::Style = (**ui.style()).clone();
+    let mut visuals = style.visuals.clone();
+
+    visuals.dark_mode = !pal.light;
+    visuals.override_text_color = Some(pal.text);
+    visuals.panel_fill = pal.popup;
+    visuals.window_fill = pal.popup;
+    visuals.window_stroke = Stroke::new(1.0, pal.border_strong);
+    visuals.extreme_bg_color = if pal.light { Color32::WHITE } else { Color32::from_rgb(0x0C, 0x0E, 0x14) };
+    visuals.faint_bg_color = pal.surface;
+    visuals.code_bg_color = pal.elevated;
+    visuals.hyperlink_color = if pal.light { ACCENT_BLUE } else { ACCENT_CYAN };
+    visuals.selection.bg_fill = ACCENT_CYAN.linear_multiply(0.3);
+
+    let noninteractive = egui::style::WidgetVisuals {
+        bg_fill: pal.surface,
+        weak_bg_fill: pal.surface,
+        bg_stroke: Stroke::new(1.0, pal.border),
+        rounding: Rounding::same(8.0),
+        fg_stroke: Stroke::new(1.0, pal.text),
+        expansion: 0.0,
+    };
+    let inactive = egui::style::WidgetVisuals {
+        bg_fill: pal.elevated,
+        weak_bg_fill: pal.elevated,
+        bg_stroke: Stroke::new(1.0, pal.border),
+        rounding: Rounding::same(8.0),
+        fg_stroke: Stroke::new(1.0, pal.text),
+        expansion: 0.0,
+    };
+    let hovered = egui::style::WidgetVisuals {
+        bg_fill: pal.hover,
+        weak_bg_fill: pal.hover,
+        bg_stroke: Stroke::new(1.0, pal.border_strong),
+        rounding: Rounding::same(8.0),
+        fg_stroke: Stroke::new(1.0, pal.text),
+        expansion: 0.0,
+    };
+    let active = egui::style::WidgetVisuals {
+        bg_fill: if pal.light { pal.hover } else { ACTIVE },
+        weak_bg_fill: if pal.light { pal.hover } else { ACTIVE },
+        bg_stroke: Stroke::new(1.0, pal.border_strong),
+        rounding: Rounding::same(8.0),
+        fg_stroke: Stroke::new(1.0, pal.text),
+        expansion: 0.0,
+    };
+    visuals.widgets.noninteractive = noninteractive;
+    visuals.widgets.inactive = inactive;
+    visuals.widgets.hovered = hovered;
+    visuals.widgets.active = active;
+    visuals.widgets.open = inactive;
+
+    style.visuals = visuals;
+    ui.set_style(style);
+}
+
 pub fn menu_frame(pal: &Palette) -> egui::Frame {
     egui::Frame {
         fill: pal.acrylic,
@@ -311,4 +368,16 @@ pub fn menu_separator(ui: &mut egui::Ui, pal: &Palette) {
         [Pos2::new(rect.left() + 8.0, y), Pos2::new(rect.right() - 8.0, y)],
         stroke,
     );
+}
+
+#[cfg(test)]
+mod menu_tests {
+    use super::*;
+
+    #[test]
+    fn test_menu_palette_contrast() {
+        let pal_light = palette(true);
+        let pal_dark = palette(false);
+        assert_ne!(pal_light.text, pal_dark.text);
+    }
 }

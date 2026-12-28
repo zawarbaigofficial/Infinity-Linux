@@ -772,6 +772,9 @@ pub fn monospace(ui: &mut egui::Ui, text: &str) {
 pub fn menu_check_item(ui: &mut egui::Ui, selected: bool, label: &str) -> bool {
     let height = 32.0;
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), egui::Sense::click());
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, label)
+    });
     let p = ui.painter();
     let hover_fill = if resp.hovered() { palette().hover } else { Color32::TRANSPARENT };
     p.rect_filled(rect, Rounding::same(6.0), hover_fill);
@@ -793,6 +796,9 @@ pub fn menu_check_item(ui: &mut egui::Ui, selected: bool, label: &str) -> bool {
         egui::FontId::proportional(13.0),
         palette().text,
     );
+    if resp.has_focus() {
+        p.rect_stroke(rect.shrink(1.0), Rounding::same(6.0), Stroke::new(2.0, ACCENT_BLUE));
+    }
     resp.clicked()
 }
 
@@ -800,6 +806,9 @@ pub fn menu_check_item(ui: &mut egui::Ui, selected: bool, label: &str) -> bool {
 pub fn toggle_switch(ui: &mut egui::Ui, checked: &mut bool) -> bool {
     let size = egui::vec2(42.0, 22.0);
     let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, *checked, if *checked { "On" } else { "Off" })
+    });
     let p = ui.painter();
     let pill_fill = if *checked { ACCENT_BLUE } else { palette().elevated };
     let pill_stroke = if !*checked { Stroke::new(1.0, palette().border) } else { Stroke::NONE };
@@ -816,6 +825,9 @@ pub fn toggle_switch(ui: &mut egui::Ui, checked: &mut bool) -> bool {
             knob_center + egui::Vec2::new(2.0, -2.0),
         ];
         p.add(egui::Shape::line(check_points, Stroke::new(1.6, ACCENT_BLUE)));
+    }
+    if resp.has_focus() {
+        p.rect_stroke(rect.shrink(1.0), Rounding::same(11.0), Stroke::new(2.0, ACCENT_BLUE));
     }
     if resp.clicked() {
         *checked = !*checked;

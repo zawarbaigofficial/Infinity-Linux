@@ -53,6 +53,27 @@ fn main() -> eframe::Result<()> {
     if std::env::var("SHELL").map(|s| s.is_empty()).unwrap_or(true) {
         std::env::set_var("SHELL", "/bin/bash");
     }
+
+    let mut working_dir = None;
+    let args: Vec<String> = std::env::args().collect();
+    let mut i = 1;
+    while i < args.len() {
+        if args[i] == "--working-directory" && i + 1 < args.len() {
+            working_dir = Some(std::path::PathBuf::from(&args[i + 1]));
+            i += 2;
+        } else if let Some(v) = args[i].strip_prefix("--working-directory=") {
+            working_dir = Some(std::path::PathBuf::from(v));
+            i += 1;
+        } else {
+            i += 1;
+        }
+    }
+
+    if let Some(wd) = &working_dir {
+        if wd.is_dir() {
+            let _ = std::env::set_current_dir(wd);
+        }
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Infinity Terminal")
