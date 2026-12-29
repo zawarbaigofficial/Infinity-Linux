@@ -21,8 +21,4 @@ if [ -f "$SPLASH_PIDFILE" ] || [ -f "${SPLASH_PIDFILE}.ready" ] || [ -x /bin/inf
     rm -f "$SPLASH_PIDFILE" "${SPLASH_PIDFILE}.ready"
 fi
 
-if [ -w /proc/sys/kernel/printk ]; then
-    echo "4 4 1 7" > /proc/sys/kernel/printk 2>/dev/null || true
-fi
-
 exit 0

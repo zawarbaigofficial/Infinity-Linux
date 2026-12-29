@@ -714,15 +714,22 @@ configure_rootfs() {
   done
   chown messagebus:messagebus "${ROOTFS}/var/lib/dbus" 2>/dev/null || true
 
+  chroot "${ROOTFS}" getent group netdev >/dev/null 2>&1 ||
+    chroot "${ROOTFS}" groupadd -f netdev >/dev/null 2>&1 || true
+  # plugdev: udisks2 mount-class polkit rule (50-infinity-udisks-mount.rules).
+  # netdev: /dev/rfkill group access (70-infinity-rfkill.rules).
+  local groups="" group
+  for group in video input audio render sudo plugdev netdev; do
+    chroot "${ROOTFS}" getent group "${group}" >/dev/null 2>&1 &&
+      groups="${groups:+${groups},}${group}"
+  done
   if ! chroot "${ROOTFS}" id live >/dev/null 2>&1; then
-    local groups="" group
-    for group in video input audio render sudo; do
-      chroot "${ROOTFS}" getent group "${group}" >/dev/null 2>&1 &&
-        groups="${groups:+${groups},}${group}"
-    done
     chroot "${ROOTFS}" useradd -m -s /bin/bash ${groups:+-G "${groups}"} live ||
       chroot "${ROOTFS}" useradd -m -s /bin/bash live
     echo 'live:infinity' | chroot "${ROOTFS}" chpasswd
+  elif [ -n "${groups}" ]; then
+    # Cached rootfs: live may predate plugdev; add groups without resetting pw.
+    chroot "${ROOTFS}" usermod -aG "${groups}" live || true
   fi
 
   cp "${RUST_DIR}/kernel/infinity_x64.config" "${ROOTFS}/etc/infinity/kernel_x64.config"
@@ -733,6 +740,13 @@ configure_rootfs() {
   mkdir -p "${ROOTFS}/etc/udev/rules.d"
   install -Dm0644 "${RUST_DIR}/boot/60-input-id.rules" \
     "${ROOTFS}/etc/udev/rules.d/60-input-id.rules"
+  # /dev/rfkill is root-only by default and there is no logind uaccess ACL;
+  # give the netdev group (live + installed desktop user) write access so
+  # Settings/panel rfkill unblock works without sudo.
+  cat <<'EOF' > "${ROOTFS}/etc/udev/rules.d/70-infinity-rfkill.rules"
+SUBSYSTEM=="misc", KERNEL=="rfkill", GROUP="netdev", MODE="0660"
+EOF
+  chmod 0644 "${ROOTFS}/etc/udev/rules.d/70-infinity-rfkill.rules"
 
   local home="${ROOTFS}/home/live"
   mkdir -p "${home}/.config/labwc" "${home}/.config/infinity-desktop" \
@@ -848,12 +862,32 @@ polkit.addRule(function(action, subject) {
     if ((subject.user == "live" || subject.isInGroup("sudo")) &&
         (action.id.indexOf("org.freedesktop.packagekit.") == 0 ||
          action.id.indexOf("org.freedesktop.flatpak.") == 0 ||
-         action.id.indexOf("org.freedesktop.NetworkManager.") == 0 ||
-         action.id.indexOf("org.freedesktop.UDisks2.") == 0)) {
+         action.id.indexOf("org.freedesktop.NetworkManager.") == 0)) {
         return polkit.Result.YES;
     }
 });
 POLKITEOF
+  # Permanent (kept by installer): internal/USB disks mount without a
+  # password for live/plugdev/sudo. Note lowercase udisks2 action ids;
+  # the old org.freedesktop.UDisks2. prefix never matched anything.
+  cat > "${ROOTFS}/etc/polkit-1/rules.d/50-infinity-udisks-mount.rules" <<'MOUNTEOF'
+polkit.addRule(function(action, subject) {
+    // Mount-class only (exact ids): mount/unmount/eject/unlock/loop-setup.
+    // Format/erase/partition/modify/resize stay admin-authenticated.
+    if ((subject.user == "live" || subject.isInGroup("plugdev") ||
+         subject.isInGroup("sudo")) &&
+        (action.id == "org.freedesktop.udisks2.filesystem-mount" ||
+         action.id == "org.freedesktop.udisks2.filesystem-mount-system" ||
+         action.id == "org.freedesktop.udisks2.filesystem-unmount-others" ||
+         action.id == "org.freedesktop.udisks2.encrypted-unlock" ||
+         action.id == "org.freedesktop.udisks2.encrypted-unlock-system" ||
+         action.id == "org.freedesktop.udisks2.eject-media" ||
+         action.id == "org.freedesktop.udisks2.power-off-drive" ||
+         action.id == "org.freedesktop.udisks2.loop-setup")) {
+        return polkit.Result.YES;
+    }
+});
+MOUNTEOF
 
   # Default timezone files; Infinity Settings updates both.
   ln -sf /usr/share/zoneinfo/Etc/UTC "${ROOTFS}/etc/localtime"
@@ -971,6 +1005,10 @@ SVGEOF
     "${ROOTFS}/usr/share/applications/infinity-settings.desktop"
   sed -i 's/^Categories=.*/Categories=Utility;Graphics;/' \
     "${ROOTFS}/usr/share/applications/infinity-screenshot.desktop"
+  sed -i 's/^Categories=.*/Categories=System;TerminalEmulator;/' \
+    "${ROOTFS}/usr/share/applications/infinity-terminal.desktop"
+  printf 'StartupWMClass=infinity-terminal\nKeywords=terminal;shell;console;prompt;\n' >> \
+    "${ROOTFS}/usr/share/applications/infinity-terminal.desktop"
   cat >> "${ROOTFS}/usr/share/applications/infinity-file-manager.desktop" <<'EOF'
 MimeType=inode/directory;x-scheme-handler/file;
 Categories=System;FileTools;FileManager;
@@ -1076,6 +1114,66 @@ install_apps() {
   else
     install -Dm0644 "${RUST_DIR}/crates/infinity-desktop/assets/infinity-terminal.png" \
       "${ROOTFS}/usr/share/icons/hicolor/256x256/apps/infinity-terminal.png"
+  fi
+
+  # Infinity Terminal icon throughout the OS: scalable SVG plus raster PNGs at
+  # every standard size, under both its own name and the generic freedesktop
+  # "utilities-terminal" name (Infinity Terminal is the system terminal, so
+  # File Manager / Settings / GTK apps that look up the generic name show the
+  # real terminal icon). Desktop/taskbar/Start use the bundled PNG; the labwc
+  # titlebar and Alt+Tab resolve app_id infinity-terminal through hicolor.
+  mkdir -p "${ROOTFS}/usr/share/icons/hicolor/scalable/apps"
+  cat > "${ROOTFS}/usr/share/icons/hicolor/scalable/apps/infinity-terminal.svg" <<'SVGEOF'
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <defs>
+    <clipPath id="rounded-clip">
+      <rect x="14" y="14" width="228" height="228" rx="48"/>
+    </clipPath>
+    <linearGradient id="bg-gradient" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#18202f"/>
+      <stop offset="100%" stop-color="#0b0f16"/>
+    </linearGradient>
+  </defs>
+  <rect x="14" y="14" width="228" height="228" rx="48" fill="url(#bg-gradient)" stroke="#33415c" stroke-width="3"/>
+  <g clip-path="url(#rounded-clip)">
+    <rect x="14" y="14" width="228" height="44" fill="#232d42"/>
+    <circle cx="48" cy="36" r="9" fill="#ff5f57"/>
+    <circle cx="80" cy="36" r="9" fill="#febc2e"/>
+    <circle cx="112" cy="36" r="9" fill="#28c840"/>
+  </g>
+  <polyline points="58,104 112,146 58,188" stroke="#4dff88" stroke-width="24" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="132" y="176" width="66" height="22" rx="11" fill="#4dff88"/>
+</svg>
+SVGEOF
+  chmod 0644 "${ROOTFS}/usr/share/icons/hicolor/scalable/apps/infinity-terminal.svg"
+  ln -sf "infinity-terminal.svg" \
+    "${ROOTFS}/usr/share/icons/hicolor/scalable/apps/utilities-terminal.svg"
+  for size in 16 24 32 48 64 96 128 256; do
+    mkdir -p "${ROOTFS}/usr/share/icons/hicolor/${size}x${size}/apps"
+    svg_path="${ROOTFS}/usr/share/icons/hicolor/scalable/apps/infinity-terminal.svg"
+    png_path="${ROOTFS}/usr/share/icons/hicolor/${size}x${size}/apps/infinity-terminal.png"
+    if command -v rsvg-convert >/dev/null 2>&1; then
+      rsvg-convert -w "$size" -h "$size" "$svg_path" -o "$png_path" || true
+    elif command -v inkscape >/dev/null 2>&1; then
+      inkscape --export-type=png --export-filename="$png_path" -w "$size" -h "$size" "$svg_path" || true
+    elif command -v convert >/dev/null 2>&1; then
+      convert -background none -resize "${size}x${size}" "$svg_path" "$png_path" || true
+    elif command -v python3 >/dev/null 2>&1 && python3 -c "import PIL" >/dev/null 2>&1; then
+      # No SVG rasterizer on the build host: resize the bundled 256px PNG
+      # (same artwork) so every hicolor size still gets a real PNG.
+      python3 -c "import sys, PIL.Image; img = PIL.Image.open('${ROOTFS}/usr/share/icons/hicolor/256x256/apps/infinity-terminal.png'); img.resize((int(sys.argv[1]), int(sys.argv[1])), PIL.Image.LANCZOS).save(sys.argv[2])" "$size" "$png_path" || true
+    fi
+    if [ -s "$png_path" ]; then
+      chmod 0644 "$png_path"
+      ln -sf "infinity-terminal.png" \
+        "${ROOTFS}/usr/share/icons/hicolor/${size}x${size}/apps/utilities-terminal.png"
+    fi
+  done
+  # 256px generic alias even when no rasterizer was available at build time
+  # (the decoded bundled PNG above is the same artwork).
+  if [ -s "${ROOTFS}/usr/share/icons/hicolor/256x256/apps/infinity-terminal.png" ]; then
+    ln -sf "infinity-terminal.png" \
+      "${ROOTFS}/usr/share/icons/hicolor/256x256/apps/utilities-terminal.png"
   fi
 
   # Built-in desktop wallpapers (Settings -> Personalization and the desktop
@@ -1287,10 +1385,25 @@ EOF
       die "Brave chrome-sandbox helper is missing; refusing to ship an unsandboxed browser"
     chown -R root:root "${ROOTFS}/opt/brave.com"
     chmod 4755 "${ROOTFS}/opt/brave.com/brave/chrome-sandbox"
+    # Managed policy: Brave frame colour matches the Infinity titlebar.
+    mkdir -p "${ROOTFS}/etc/brave/policies/managed"
+    cat > "${ROOTFS}/etc/brave/policies/managed/infinity-dark.json" <<'POLEOF'
+{
+  "BrowserThemeColor": "#181B24"
+}
+POLEOF
     cat > "${ROOTFS}/usr/bin/brave-browser" <<'EOF'
 #!/bin/sh
-# The sandbox stays on (setuid chrome-sandbox helper).
-exec /opt/brave.com/brave/brave --no-first-run --password-store=basic "$@"
+# The sandbox stays on (setuid chrome-sandbox helper). Unless the user picked
+# the light OS theme, force Brave's own tab/title strip dark so it never shows
+# as a white strip under the dark labwc titlebar (applies at process start,
+# including for an existing light Brave profile).
+THEME_MODE=$(grep '^theme_mode=' "${HOME:-/root}/.config/infinity-desktop/settings.conf" 2>/dev/null | cut -d'=' -f2)
+BRAVE_ARGS=""
+if [ "$THEME_MODE" != "light" ]; then
+    BRAVE_ARGS="--force-dark-mode"
+fi
+exec /opt/brave.com/brave/brave --no-first-run --password-store=basic $BRAVE_ARGS "$@"
 EOF
     chmod 0755 "${ROOTFS}/usr/bin/brave-browser"
   else

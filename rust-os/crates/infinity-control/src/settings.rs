@@ -231,6 +231,32 @@ fn valid_component_theme(v: &str) -> String {
     }
 }
 
+fn valid_fm_appearance(v: &str) -> String {
+    if v == "glass" {
+        "glass".to_string()
+    } else {
+        "opaque".to_string()
+    }
+}
+
+fn parse_fm_glass_percent(v: &str) -> u32 {
+    let s = v.trim().trim_end_matches('%');
+    if let Ok(dec) = s.parse::<f32>() {
+        if dec.is_finite() && dec > 0.0 {
+            let val = if dec < 10.0 { dec * 100.0 } else { dec };
+            return val.clamp(60.0, 95.0).round() as u32;
+        }
+    }
+    82
+}
+
+fn format_fm_glass_alpha(val: u32) -> String {
+    let clamped = val.clamp(60, 95);
+    let dec = clamped as f32 / 100.0;
+    let s = format!("{:.2}", dec);
+    s
+}
+
 pub fn segmented_theme(ui: &mut egui::Ui, value: &mut String) -> bool {
     segmented_choice(
         ui,
@@ -390,6 +416,8 @@ struct SettingsApp {
     component_themes: BTreeMap<String, String>,
     taskbar_style: String,
     search_visible: bool,
+    filemanager_appearance: String,
+    filemanager_glass_alpha: u32,
 }
 
 impl SettingsApp {
@@ -415,6 +443,8 @@ impl SettingsApp {
         } else {
             "classic".to_string()
         };
+        let filemanager_appearance = valid_fm_appearance(&config_value(&config, "filemanager_appearance", "opaque"));
+        let filemanager_glass_alpha = parse_fm_glass_percent(&config_value(&config, "filemanager_glass_alpha", "0.82"));
         let search_visible = config_value(&config, "search_visible", "true") != "false";
         let mut app = Self {
             section,
@@ -490,6 +520,8 @@ impl SettingsApp {
             component_themes,
             taskbar_style,
             search_visible,
+            filemanager_appearance,
+            filemanager_glass_alpha,
         };
         app.refresh_network();
         app.refresh_devices();
@@ -527,6 +559,8 @@ impl SettingsApp {
         }
         cfg.insert("taskbar_style".into(), if self.taskbar_style == "smooth" { "smooth" } else { "classic" }.to_string());
         cfg.insert("search_visible".into(), self.search_visible.to_string());
+        cfg.insert("filemanager_appearance".into(), valid_fm_appearance(&self.filemanager_appearance));
+        cfg.insert("filemanager_glass_alpha".into(), format_fm_glass_alpha(self.filemanager_glass_alpha));
         match write_config(&cfg) {
             Ok(_) => {
                 self.config = cfg;
@@ -1638,6 +1672,8 @@ impl SettingsApp {
                 }
                 self.taskbar_style = "classic".into();
                 self.search_visible = true;
+                self.filemanager_appearance = "opaque".into();
+                self.filemanager_glass_alpha = 82;
                 self.apply_theme_system();
                 apply_theme_light(ui.ctx(), resolve_light(&self.config, "theme_settings"));
             }
@@ -1651,6 +1687,9 @@ impl SettingsApp {
         let mut themes = self.component_themes.clone();
         let mut new_taskbar_style = self.taskbar_style.clone();
         let mut new_search = self.search_visible;
+        let mut new_fm_appearance = self.filemanager_appearance.clone();
+        let mut new_fm_alpha = self.filemanager_glass_alpha;
+        let mut fm_alpha_released = false;
         let mut changed_key: Option<String> = None;
         card(ui, "Appearance by component", |ui| {
             ui.label(
@@ -1677,6 +1716,24 @@ impl SettingsApp {
                 ui.add_space(4.0);
             }
             ui.separator();
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(230.0);
+                    ui.label(RichText::new("File Manager appearance").strong().size(13.0).color(palette().text));
+                    ui.label(RichText::new("Opaque solid window, or Glass transparent window. Applies live.").size(11.0).color(palette().text_dim));
+                });
+                segmented_choice(ui, &mut new_fm_appearance, &[("opaque", "Opaque"), ("glass", "Glass")]);
+            });
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(230.0);
+                    ui.label(RichText::new("Glass opacity").strong().size(13.0).color(palette().text));
+                    ui.label(RichText::new("Background transparency level when Glass appearance is active.").size(11.0).color(palette().text_dim));
+                });
+                fm_alpha_released = slider_save_on_release(ui, &mut new_fm_alpha, 60..=95, " %");
+            });
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
@@ -1728,6 +1785,27 @@ impl SettingsApp {
                 self.search_visible = old_search;
             }
         }
+        if new_fm_appearance != self.filemanager_appearance {
+            let old_val = self.filemanager_appearance.clone();
+            self.filemanager_appearance = new_fm_appearance;
+            if self.save_config() {
+                self.status = "File Manager appearance saved".to_string();
+            } else {
+                self.filemanager_appearance = old_val;
+            }
+        }
+        let saved_fm_alpha = self.filemanager_glass_alpha;
+        self.filemanager_glass_alpha = new_fm_alpha;
+        if new_fm_alpha != saved_fm_alpha {
+            if fm_alpha_released {
+                let old_val = saved_fm_alpha;
+                if self.save_config() {
+                    self.status = "File Manager appearance saved".to_string();
+                } else {
+                    self.filemanager_glass_alpha = old_val;
+                }
+            }
+        }
         card(ui, "Desktop icons and taskbar", |ui| {
             ui.label("The desktop uses a Windows 11 layout: centered or left taskbar, rounded windows, Start menu, quick settings, window buttons and desktop context menu. Right-click empty taskbar space for Light/Dark theme, alignment and pin/unpin options; Mode and Taskbar above do the same from Settings.");
             ui.label("Drag desktop icons to reorder them. Right-click the desktop for New folder, New document, Open terminal, Select all, Change wallpaper and Take screenshot.");
@@ -1740,14 +1818,14 @@ impl SettingsApp {
             ui.horizontal(|ui| {
                 if primary_button(ui, "Turn Wi-Fi on", !self.busy) {
                     self.start_job("Enabling Wi-Fi...", || {
-                        let out = cmd_output("rfkill", &["unblock", "all"]);
+                        let _ = cmd_output("rfkill", &["unblock", "all"]);
                         let radio = cmd_output("nmcli", &["radio", "wifi", "on"]);
                         std::thread::sleep(Duration::from_millis(1200));
                         let scan = cmd_output(
                             "timeout",
                             &["20", "nmcli", "device", "wifi", "rescan"],
                         );
-                        format!("{out}\n{radio}\n{scan}")
+                        format!("{radio}\n{scan}").trim().to_string()
                     });
                 }
                 if button(ui, "Turn off") {
@@ -2309,6 +2387,39 @@ fn cursor_rgb(id: &str) -> Option<(u8, u8, u8)> {
         "orange" => Some((0xFB, 0x92, 0x3C)),
         "pink" => Some((0xF4, 0x72, 0xB6)),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_valid_fm_appearance() {
+        assert_eq!(valid_fm_appearance("glass"), "glass");
+        assert_eq!(valid_fm_appearance("opaque"), "opaque");
+        assert_eq!(valid_fm_appearance("random"), "opaque");
+    }
+
+    #[test]
+    fn test_parse_fm_glass_percent() {
+        assert_eq!(parse_fm_glass_percent("0.82"), 82);
+        assert_eq!(parse_fm_glass_percent("82"), 82);
+        assert_eq!(parse_fm_glass_percent("0.95"), 95);
+        assert_eq!(parse_fm_glass_percent("0.50"), 60); // clamped to range 60..=95 min
+        assert_eq!(parse_fm_glass_percent("100"), 95);  // clamped to max 95
+        assert_eq!(parse_fm_glass_percent("invalid"), 82);
+        assert_eq!(parse_fm_glass_percent("NaN"), 82);
+    }
+
+    #[test]
+    fn test_format_fm_glass_alpha() {
+        assert_eq!(format_fm_glass_alpha(82), "0.82");
+        assert_eq!(format_fm_glass_alpha(60), "0.60");
+        assert_eq!(format_fm_glass_alpha(95), "0.95");
+        assert_eq!(format_fm_glass_alpha(40), "0.60"); // clamped
+        assert_eq!(parse_fm_glass_percent("1.5"), 95);
+        assert_eq!(parse_fm_glass_percent("30"), 60);
     }
 }
 

@@ -75,7 +75,6 @@ stop_splash() {
     /bin/infinity-splash stop --pidfile "$SPLASH_PIDFILE" >/dev/null 2>&1 || true
     rm -f "$SPLASH_PIDFILE" "${SPLASH_PIDFILE}.ready"
     SPLASH_ACTIVE=0
-    restore_console
   fi
 }
 
@@ -84,7 +83,6 @@ say() {
   if [ "${SPLASH_ACTIVE:-0}" = 1 ]; then
     if [ ! -f "${SPLASH_PIDFILE}.ready" ] || ( [ -n "$SPLASH_PID" ] && ! kill -0 "$SPLASH_PID" 2>/dev/null ); then
       SPLASH_ACTIVE=0
-      restore_console
     fi
   fi
 
@@ -93,10 +91,10 @@ say() {
   if [ -c /dev/ttyS0 ]; then
     echo "$*" > /dev/ttyS0 2>/dev/null && wrote=1
   fi
-  if [ "${SPLASH_ACTIVE:-0}" = 0 ] && [ -c /dev/tty0 ]; then
+  if [ "${SPLASH_ACTIVE:-0}" = 0 ] && { [ "${SPLASH_FORCE_TEXT:-0}" = 1 ] || ! /bin/infinity-splash enabled 2>/dev/null; } && [ -c /dev/tty0 ]; then
     echo "$*" > /dev/tty0 2>/dev/null && wrote=1
   fi
-  if [ "$wrote" = 0 ] && [ "${SPLASH_ACTIVE:-0}" = 0 ]; then
+  if [ "$wrote" = 0 ] && [ "${SPLASH_ACTIVE:-0}" = 0 ] && { [ "${SPLASH_FORCE_TEXT:-0}" = 1 ] || ! /bin/infinity-splash enabled 2>/dev/null; }; then
     echo "$*" > /dev/console 2>/dev/null || true
   fi
 }
@@ -124,6 +122,9 @@ restore_console() {
 # "Attempted to kill init!" when PID 1 exits, even with code 0.
 rescue_shell() {
   stop_splash
+  SPLASH_FORCE_TEXT=1
+  SPLASH_ACTIVE=0
+  restore_console
   msg "dropping to an interactive rescue shell (/bin/sh)"
   # The serial console gets a root shell only with infinity.debug=1 on the
   # kernel command line; the local screen keeps the rescue shell so a failed
@@ -145,6 +146,8 @@ rescue_shell() {
 
 die() {
   stop_splash
+  SPLASH_FORCE_TEXT=1
+  SPLASH_ACTIVE=0
   restore_console
   msg "ERROR: $*"
   if [ -s /tmp/scan.log ]; then
@@ -170,6 +173,10 @@ mount -t tmpfs tmpfs /run 2>/dev/null || true
 # Keep the init stream and the rescue shell on the real laptop screen.
 if [ -c /dev/tty0 ]; then
   exec </dev/tty0 >/dev/tty0 2>&1
+fi
+
+if /bin/infinity-splash enabled 2>/dev/null; then
+  quiet_console
 fi
 
 # fbcon must exist before splash so simpledrm/efifb provide a framebuffer

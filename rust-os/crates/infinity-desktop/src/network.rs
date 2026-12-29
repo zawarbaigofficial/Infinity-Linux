@@ -455,11 +455,7 @@ pub fn enable_wifi() -> Result<String, String> {
     }
 }
 
-pub fn connect(ssid: &str, password: Option<&str>) -> Result<String, String> {
-    let password = password.filter(|pw| !pw.is_empty());
-    if let Some(_) = &password {
-        let _ = delete_wifi_profiles(ssid);
-    }
+fn connect_once(ssid: &str, password: Option<&str>) -> Result<String, String> {
     let mut cmd = Command::new("timeout");
     cmd.arg("60").arg("nmcli");
     if password.is_some() {
@@ -478,13 +474,9 @@ pub fn connect(ssid: &str, password: Option<&str>) -> Result<String, String> {
             if let Some(mut stdin) = child.stdin.take() {
                 let _ = writeln!(stdin, "{pw}");
             }
-            let result = child
+            child
                 .wait_with_output()
-                .map_err(|err| format!("cannot run nmcli: {err}"))?;
-            if !result.status.success() {
-                let _ = delete_wifi_profiles(ssid);
-            }
-            result
+                .map_err(|err| format!("cannot run nmcli: {err}"))?
         }
         None => cmd
             .output()
@@ -516,6 +508,56 @@ pub fn connect(ssid: &str, password: Option<&str>) -> Result<String, String> {
             Err("Connection timed out. Try again or check signal strength.".to_string())
         } else {
             Err(clean)
+        }
+    }
+}
+
+pub fn connect(ssid: &str, password: Option<&str>) -> Result<String, String> {
+    let password = password.filter(|pw| !pw.is_empty());
+
+    // Best-effort radio unblock; NetworkManager (root) is authoritative, so
+    // a /dev/rfkill permission error here must not block connecting.
+    let _ = Command::new("timeout")
+        .args(["5", "rfkill", "unblock", "wifi"])
+        .output();
+    let _ = Command::new("timeout")
+        .args(["5", "nmcli", "radio", "wifi", "on"])
+        .output();
+
+    if password.is_some() {
+        // Drop any stale profile first so the entered password is what
+        // NetworkManager actually tries.
+        let _ = delete_wifi_profiles(ssid);
+        match connect_once(ssid, password) {
+            Ok(msg) => Ok(msg),
+            Err(_) => {
+                // One retry: a stale profile or a scan race is the common
+                // cause of a first-attempt failure on real hardware.
+                let _ = delete_wifi_profiles(ssid);
+                std::thread::sleep(std::time::Duration::from_millis(1500));
+                let _ = Command::new("timeout")
+                    .args(["15", "nmcli", "device", "wifi", "rescan"])
+                    .output();
+                let res = connect_once(ssid, password);
+                if res.is_err() {
+                    let _ = delete_wifi_profiles(ssid);
+                }
+                res
+            }
+        }
+    } else {
+        match connect_once(ssid, None) {
+            Ok(msg) => Ok(msg),
+            Err(err) => {
+                // Saved secret was wrong/stale: remove it so the next
+                // attempt prompts for a fresh password instead of failing
+                // the same way forever.
+                if delete_wifi_profiles(ssid) > 0 {
+                    Err(format!("{err} (Saved profile removed; please enter password)"))
+                } else {
+                    Err(err)
+                }
+            }
         }
     }
 }

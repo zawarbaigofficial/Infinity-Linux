@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <defs>
+    <clipPath id="rounded-clip">
+      <rect x="14" y="14" width="228" height="228" rx="48"/>
+    </clipPath>
+    <linearGradient id="bg-gradient" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#18202f"/>
+      <stop offset="100%" stop-color="#0b0f16"/>
+    </linearGradient>
+  </defs>
+  <rect x="14" y="14" width="228" height="228" rx="48" fill="url(#bg-gradient)" stroke="#33415c" stroke-width="3"/>
+  <g clip-path="url(#rounded-clip)">
+    <rect x="14" y="14" width="228" height="44" fill="#232d42"/>
+    <circle cx="48" cy="36" r="9" fill="#ff5f57"/>
+    <circle cx="80" cy="36" r="9" fill="#febc2e"/>
+    <circle cx="112" cy="36" r="9" fill="#28c840"/>
+  </g>
+  <polyline points="58,104 112,146 58,188" stroke="#4dff88" stroke-width="24" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="132" y="176" width="66" height="22" rx="11" fill="#4dff88"/>
+</svg>

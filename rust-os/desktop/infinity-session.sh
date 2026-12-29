@@ -45,15 +45,18 @@ SPLASH_PIDFILE=/run/infinity-splash.pid
 # Serial ttyS0 logging preserved for CI.
 # Fail-safe: splash failure never breaks boot/session.
 # Compositor/login gate GUI must not fight splash.
+SPLASH_INTENDED=0
+SPLASH_RESTARTING=0
+PRINTK_SAVED=""
 log() {
-  if [ "${SPLASH_ACTIVE:-0}" = 1 ]; then
-    if [ ! -f "${SPLASH_PIDFILE}.ready" ] || ! { read -r _pid < "$SPLASH_PIDFILE" 2>/dev/null && kill -0 "$_pid" 2>/dev/null; }; then
-      SPLASH_ACTIVE=0
-    fi
+  if [ "$SPLASH_INTENDED" = 1 ] && { [ ! -f "${SPLASH_PIDFILE}.ready" ] || ! { read -r _pid < "$SPLASH_PIDFILE" 2>/dev/null && kill -0 "$_pid" 2>/dev/null; }; } && [ "$SPLASH_RESTARTING" = 0 ]; then
+    SPLASH_RESTARTING=1
+    start_splash
+    SPLASH_RESTARTING=0
   fi
   echo "infinity-session: $*" >> "$SPLASH_LOG" 2>/dev/null || true
   echo "infinity-session: $*" >> /dev/ttyS0 2>/dev/null || true
-  if [ "${SPLASH_ACTIVE:-0}" = 0 ]; then
+  if [ "$SPLASH_INTENDED" = 0 ]; then
     echo "infinity-session: $*"
   fi
 }
@@ -61,6 +64,11 @@ start_splash() {
   if [ -x /usr/bin/infinity-splash ] && /usr/bin/infinity-splash enabled 2>/dev/null && [ -c /dev/tty0 ]; then
     mkdir -p /run 2>/dev/null || true
     : >> "$SPLASH_LOG" 2>/dev/null || true
+    SPLASH_INTENDED=1
+    if [ -z "$PRINTK_SAVED" ]; then
+      PRINTK_SAVED=$(cat /proc/sys/kernel/printk 2>/dev/null) || PRINTK_SAVED=""
+      echo 1 4 1 7 >/proc/sys/kernel/printk 2>/dev/null || true
+    fi
 
     if [ -f "$SPLASH_PIDFILE" ] && [ -f "${SPLASH_PIDFILE}.ready" ]; then
       read -r _existing_pid < "$SPLASH_PIDFILE" 2>/dev/null || true
@@ -97,21 +105,35 @@ start_splash() {
       _i=$((_i + 1))
     done
 
+    SPLASH_INTENDED=0
     SPLASH_ACTIVE=0
+    if [ -n "$PRINTK_SAVED" ]; then
+      echo "$PRINTK_SAVED" >/proc/sys/kernel/printk 2>/dev/null || true
+      PRINTK_SAVED=""
+    fi
     log "splash failed to start or become ready, fail-safe engaged"
     /usr/bin/infinity-splash stop --pidfile "$SPLASH_PIDFILE" 2>/dev/null || true
     rm -f "$SPLASH_PIDFILE" "${SPLASH_PIDFILE}.ready" 2>/dev/null || true
   else
-    SPLASH_ACTIVE=0
+    SPLASH_INTENDED=0
   fi
 }
 stop_splash() {
   if [ "${SPLASH_ACTIVE:-0}" = 1 ] || [ -f "$SPLASH_PIDFILE" ] || [ -f "${SPLASH_PIDFILE}.ready" ]; then
+    SPLASH_RESTARTING=1
+    log "splash stopped"
+    SPLASH_RESTARTING=0
+  fi
+  SPLASH_INTENDED=0
+  if [ "${SPLASH_ACTIVE:-0}" = 1 ] || [ -f "$SPLASH_PIDFILE" ] || [ -f "${SPLASH_PIDFILE}.ready" ]; then
     /usr/bin/infinity-splash stop --pidfile "$SPLASH_PIDFILE" 2>/dev/null || true
     rm -f "$SPLASH_PIDFILE" "${SPLASH_PIDFILE}.ready" 2>/dev/null || true
-    SPLASH_ACTIVE=0
-    log "splash stopped"
   fi
+  if [ -n "$PRINTK_SAVED" ]; then
+    echo "$PRINTK_SAVED" >/proc/sys/kernel/printk 2>/dev/null || true
+    PRINTK_SAVED=""
+  fi
+  SPLASH_ACTIVE=0
 }
 
 start_splash || true
@@ -233,7 +255,9 @@ prepare_labwc_config() {
   X_QUICK=$(( SCREEN_W - QUICK_W - 14 ))
   Y_QUICK=$(( Y_TASKBAR - 12 - QUICK_H ))
   NETWORK_W=356
-  NETWORK_H=438
+  NETWORK_H=560
+  [ "$NETWORK_H" -gt $(( Y_TASKBAR - 24 )) ] && NETWORK_H=$(( Y_TASKBAR - 24 ))
+  [ "$NETWORK_H" -lt 360 ] && NETWORK_H=360
   X_NETWORK=$(( SCREEN_W - NETWORK_W - 14 ))
   Y_NETWORK=$(( Y_TASKBAR - 12 - NETWORK_H ))
   Y_WINDOWMENU=$(( Y_TASKBAR - 12 - 520 ))
@@ -447,6 +471,13 @@ fi
 
 # Unblock Wi-Fi radios (some laptops boot with the radio soft-blocked) and
 # load the wireless stack before NetworkManager probes devices.
+# /dev/rfkill may already exist before the udev rule applies (and there is
+# no logind uaccess ACL), so hand it to netdev once here as root; the
+# desktop user is in netdev, letting Settings/panel rfkill work.
+if [ -c /dev/rfkill ] && getent group netdev >/dev/null 2>&1; then
+  chgrp netdev /dev/rfkill 2>/dev/null || true
+  chmod 0660 /dev/rfkill 2>/dev/null || true
+fi
 if command -v rfkill >/dev/null 2>&1; then
   rfkill unblock all 2>/dev/null || true
 fi
@@ -542,6 +573,42 @@ if [ -n "$UDISKSD" ]; then
   log "udisksd started ($UDISKSD, supervised)"
 else
   log "warning: udisksd missing; This PC mount/unmount will not work"
+fi
+
+# GVfs volume monitor + automounter (desktop user, session bus): makes
+# GIO/udisks2 volumes appear and removable media automount even when the
+# File Manager is not open. Never fatal to the session.
+if [ -S "${XDG_RUNTIME_DIR}/bus" ]; then
+  GVFS_MON=""
+  for pk in /usr/libexec/gvfs-udisks2-volume-monitor \
+            /usr/lib/gvfs/gvfs-udisks2-volume-monitor \
+            /usr/libexec/gvfs/gvfs-udisks2-volume-monitor; do
+    if [ -x "$pk" ]; then GVFS_MON="$pk"; break; fi
+  done
+  if [ -n "$GVFS_MON" ]; then
+    start_compositor_cmd "$GVFS_MON" >>/tmp/gvfs-udisks2-volume-monitor.log 2>&1 &
+    log "gvfs-udisks2-volume-monitor started ($GVFS_MON)"
+  else
+    log "warning: gvfs-udisks2-volume-monitor missing; automount unavailable"
+  fi
+  GVFSD=""
+  for pk in /usr/libexec/gvfsd /usr/lib/gvfs/gvfsd; do
+    if [ -x "$pk" ]; then GVFSD="$pk"; break; fi
+  done
+  if [ -n "$GVFSD" ]; then
+    start_compositor_cmd "$GVFSD" >>/tmp/gvfsd.log 2>&1 &
+    log "gvfsd started ($GVFSD)"
+  else
+    log "warning: gvfsd missing; GVfs mounts unavailable"
+  fi
+  if command -v gsettings >/dev/null 2>&1 &&
+     gsettings list-schemas 2>/dev/null | grep -qx 'org.gnome.desktop.media-handling'; then
+    start_compositor_cmd gsettings set org.gnome.desktop.media-handling automount true >/dev/null 2>&1 || true
+    start_compositor_cmd gsettings set org.gnome.desktop.media-handling automount-open false >/dev/null 2>&1 || true
+    log "media-handling automount enabled (no auto-open)"
+  fi
+else
+  log "warning: session bus missing; gvfs volume monitor not started"
 fi
 
 # Software backends: Ubuntu APT (PackageKit) and Flatpak/Flathub only.
@@ -686,12 +753,22 @@ wayland_socket_name() {
   return 1
 }
 
-# Taskbar watchdog: keep exactly one infinity-panel running. If it crashes,
-# hangs or exits, log the exit status to /tmp/infinity-desktop.log and start
-# it again as the desktop user, with exponential backoff so a crash loop
-# (for example a panic triggered by an open app window) cannot spin at
-# 1 restart/second forever. It stops when labwc is gone, so a compositor
-# restart or shutdown never leaves a stray taskbar or popup behind.
+labwc_config_stamp() {
+  for f in \
+    "${DESKTOP_HOME}/.config/labwc/rc.xml" \
+    "${DESKTOP_HOME}/.config/labwc/environment" \
+    "${DESKTOP_HOME}/.config/labwc/themerc-override" \
+    "${DESKTOP_HOME}/.local/share/themes/Infinity/labwc/themerc"
+  do
+    [ -f "$f" ] && stat -c '%Y-%s' "$f" 2>/dev/null
+  done | tr '\n' '-'
+}
+
+# Taskbar watchdog: keep exactly one infinity-panel running. If it crashes, hangs,
+# exits, or after a labwc reconfigure restart, log exit status to
+# /tmp/infinity-desktop.log and restart as desktop user with exponential backoff
+# so crash loops cannot spin at 1 restart/sec forever. Stops when labwc is gone,
+# so compositor restart or shutdown never leaves a stray taskbar or popup behind.
 # True when the taskbar window itself runs (argv has no --popup option).
 # Popup windows are also named infinity-panel, so pgrep alone is not enough.
 # A zombie has an empty /proc/<pid>/cmdline, so the argv[0] check below is
@@ -753,7 +830,9 @@ panel_watchdog() {
     log "panel watchdog: starting infinity-panel (${wl_sock})"
     echo "infinity-panel: panel watchdog starting (${wl_sock})" >> /tmp/infinity-desktop.log 2>/dev/null || true
     rm -f "$heartbeat" 2>/dev/null || true
+    config_baseline="$(labwc_config_stamp)"
     started="$(date +%s)"
+    reconfigure_restart=0
     start_compositor_cmd env "WAYLAND_DISPLAY=${wl_sock}" infinity-panel \
       >>/tmp/infinity-desktop.log 2>&1 < /dev/null &
     panel_pid=$!
@@ -765,6 +844,28 @@ panel_watchdog() {
       if ! pgrep -x -U "$DESKTOP_UID" labwc >/dev/null 2>&1; then
         kill_taskbar_pid "$panel_pid" TERM || true
         break
+      fi
+      now_inner="$(date +%s)"
+      if [ $((now_inner - started)) -ge 5 ]; then
+        curr_stamp="$(labwc_config_stamp)"
+        if [ "$curr_stamp" != "$config_baseline" ] && [ -n "$curr_stamp" ]; then
+          attempts=0
+          while [ "$attempts" -lt 5 ]; do
+            sleep 1
+            next_stamp="$(labwc_config_stamp)"
+            [ "$next_stamp" = "$curr_stamp" ] && break
+            curr_stamp="$next_stamp"
+            attempts=$((attempts + 1))
+          done
+          log "panel watchdog: labwc configuration changed (reconfigure detected); restarting infinity-panel"
+          echo "infinity-panel: panel watchdog: labwc configuration changed (reconfigure detected); restarting infinity-panel" >> /tmp/infinity-desktop.log 2>/dev/null || true
+          config_baseline="$curr_stamp"
+          reconfigure_restart=1
+          kill_taskbar_pid "$panel_pid" TERM || true
+          sleep 2
+          kill_taskbar_pid "$panel_pid" KILL || true
+          break
+        fi
       fi
       now="$(date +%s)"
       if [ $((now - started)) -gt 25 ] && [ ! -f "$heartbeat" ]; then
@@ -795,19 +896,27 @@ panel_watchdog() {
     # pid files (popup_pid() verifies /proc cmdline), so Super/toggles
     # cannot orphan or duplicate them after a taskbar restart.
     elapsed=$(( $(date +%s) - started ))
-    if [ "$elapsed" -ge 60 ]; then
+    if [ "$reconfigure_restart" -eq 1 ]; then
       delay=1
-      crashes=0
+      log "panel watchdog: infinity-panel exited after labwc reconfigure in ${elapsed}s (reconfigure restart); restarting in ${delay} s"
+      echo "infinity-panel: panel watchdog: infinity-panel exited after labwc reconfigure in ${elapsed}s (reconfigure restart); restarting in ${delay} s" >> /tmp/infinity-desktop.log 2>/dev/null || true
     else
-      crashes=$((crashes + 1))
+      if [ "$elapsed" -ge 60 ]; then
+        delay=1
+        crashes=0
+      else
+        crashes=$((crashes + 1))
+      fi
+      log "panel watchdog: infinity-panel exited with status ${panel_rc} after ${elapsed}s (crash ${crashes}); restarting in ${delay} s"
+      echo "infinity-panel: panel watchdog: infinity-panel exited with status ${panel_rc} after ${elapsed}s; restarting in ${delay} s" >> /tmp/infinity-desktop.log 2>/dev/null || true
     fi
-    log "panel watchdog: infinity-panel exited with status ${panel_rc} after ${elapsed}s (crash ${crashes}); restarting in ${delay} s"
-    echo "infinity-panel: panel watchdog: infinity-panel exited with status ${panel_rc} after ${elapsed}s; restarting in ${delay} s" >> /tmp/infinity-desktop.log 2>/dev/null || true
     wl_sock=""
     sleep "$delay"
-    # Exponential backoff, capped: 1, 2, 4, 8, 16, 30, 30, ...
-    delay=$((delay * 2))
-    [ "$delay" -gt 30 ] && delay=30
+    if [ "$reconfigure_restart" -ne 1 ]; then
+      # Exponential backoff, capped: 1, 2, 4, 8, 16, 30, 30, ...
+      delay=$((delay * 2))
+      [ "$delay" -gt 30 ] && delay=30
+    fi
   done
   log "panel watchdog: labwc is gone, stopping"
 }
@@ -869,11 +978,15 @@ run_compositor() {
   fails=0
   while :; do
     log "starting ${name} desktop"
+    start_splash || true
     logfile="/tmp/infinity-${name}.log"
     : > "$logfile"
     started="$(date +%s)"
-    # Ensure splash is terminated before compositor/login gateGUI takes over
-    stop_splash
+    # Splash keeps animating while the compositor starts; it stops at the
+    # login-gate handoff below (labwc) or just before cage shows its gate.
+    if [ "$name" != "labwc" ]; then
+      stop_splash
+    fi
     if command -v setsid >/dev/null 2>&1; then
       start_compositor_cmd setsid -w "$@" >> "$logfile" 2>&1 < /dev/null &
     else
@@ -894,6 +1007,7 @@ run_compositor() {
         i=$((i + 1))
         sleep 0.1
       done
+      stop_splash
       gate_rc=0
       if [ -n "$wl_sock" ]; then
         run_login_gate "$wl_sock" || gate_rc=$?

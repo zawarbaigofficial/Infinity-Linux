@@ -99,12 +99,58 @@ pub fn palette(light: bool) -> Palette {
     }
 }
 
+/// Smooth-only modern theme palette (taskbar floating pill mode). Classic style
+/// and classic palette remain entirely unchanged. This palette provides high-contrast
+/// accessible surfaces and strong borders tailored for the floating smooth pill aesthetic.
+pub fn smooth_palette(light: bool) -> Palette {
+    if light {
+        Palette {
+            light: true,
+            panel: Color32::from_rgb(0xF8, 0xFA, 0xFF),
+            popup: Color32::from_rgb(0xFA, 0xFB, 0xFE),
+            surface: Color32::from_rgb(0xF0, 0xF2, 0xF9),
+            elevated: Color32::from_rgb(0xE0, 0xE7, 0xF5),
+            hover: Color32::from_rgb(0xD0, 0xD9, 0xEF),
+            text: Color32::from_rgb(0x0F, 0x17, 0x2A),
+            text_dim: Color32::from_rgb(0x3F, 0x4C, 0x63),
+            border: Color32::from_rgba_unmultiplied(0x3F, 0x4C, 0x63, 90),
+            border_strong: Color32::from_rgba_unmultiplied(0x3F, 0x4C, 0x63, 150),
+            acrylic: Color32::from_rgba_unmultiplied(0xF8, 0xFA, 0xFF, 240),
+            panel_acrylic: Color32::from_rgba_unmultiplied(0xF8, 0xFA, 0xFF, 245),
+            menu_hover: Color32::from_rgba_unmultiplied(0xD0, 0xD9, 0xEF, 200),
+            separator: Color32::from_rgba_unmultiplied(0x3F, 0x4C, 0x63, 70),
+        }
+    } else {
+        Palette {
+            light: false,
+            panel: Color32::from_rgb(0x0A, 0x0E, 0x1A),
+            popup: Color32::from_rgb(0x0F, 0x14, 0x20),
+            surface: Color32::from_rgb(0x1A, 0x1F, 0x2C),
+            elevated: Color32::from_rgb(0x25, 0x2B, 0x3A),
+            hover: Color32::from_rgb(0x30, 0x37, 0x48),
+            text: Color32::from_rgb(0xF1, 0xF5, 0xF9),
+            text_dim: Color32::from_rgb(0xB6, 0xC2, 0xD6),
+            border: Color32::from_rgba_unmultiplied(0xB6, 0xC2, 0xD6, 90),
+            border_strong: Color32::from_rgba_unmultiplied(0xB6, 0xC2, 0xD6, 150),
+            acrylic: Color32::from_rgba_unmultiplied(0x0A, 0x0E, 0x1A, 240),
+            panel_acrylic: Color32::from_rgba_unmultiplied(0x0A, 0x0E, 0x1A, 245),
+            menu_hover: Color32::from_rgba_unmultiplied(0x30, 0x37, 0x48, 200),
+            separator: Color32::from_rgba_unmultiplied(0xB6, 0xC2, 0xD6, 70),
+        }
+    }
+}
+
 pub fn apply(ctx: &egui::Context) {
     apply_mode(ctx, false);
 }
 
 pub fn apply_mode(ctx: &egui::Context, light: bool) {
-    let pal = palette(light);
+    apply_palette(ctx, &palette(light));
+}
+
+pub fn apply_palette(ctx: &egui::Context, pal: &Palette) {
+    let light = pal.light;
+    let pal = *pal;
     let mut style = (*ctx.style()).clone();
 
     style.text_styles = [
@@ -379,5 +425,67 @@ mod menu_tests {
         let pal_light = palette(true);
         let pal_dark = palette(false);
         assert_ne!(pal_light.text, pal_dark.text);
+    }
+
+    fn srgb_to_linear(c: u8) -> f32 {
+        let v = c as f32 / 255.0;
+        if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    }
+
+    fn luminance(c: Color32) -> f32 {
+        0.2126 * srgb_to_linear(c.r()) + 0.7152 * srgb_to_linear(c.g()) + 0.0722 * srgb_to_linear(c.b())
+    }
+
+    fn contrast_ratio(fg: Color32, bg: Color32) -> f32 {
+        let l1 = luminance(fg);
+        let l2 = luminance(bg);
+        let hi = l1.max(l2);
+        let lo = l1.min(l2);
+        (hi + 0.05) / (lo + 0.05)
+    }
+
+    fn composite(fg: Color32, bg: Color32) -> Color32 {
+        let a = fg.a() as f32 / 255.0;
+        let inv_a = 1.0 - a;
+        Color32::from_rgb(
+            (fg.r() as f32 * a + bg.r() as f32 * inv_a) as u8,
+            (fg.g() as f32 * a + bg.g() as f32 * inv_a) as u8,
+            (fg.b() as f32 * a + bg.b() as f32 * inv_a) as u8,
+        )
+    }
+
+    #[test]
+    fn test_smooth_palette_contrast_and_classic() {
+        for &light in &[true, false] {
+            let pal = smooth_palette(light);
+            assert!(contrast_ratio(pal.text, pal.panel) >= 7.0, "text/panel contrast failed for light={}", light);
+            assert!(contrast_ratio(pal.text_dim, pal.panel) >= 4.5, "text_dim/panel contrast failed for light={}", light);
+            assert!(contrast_ratio(pal.text, pal.elevated) >= 4.5, "text/elevated contrast failed for light={}", light);
+            assert!(contrast_ratio(pal.text, pal.hover) >= 4.5, "text/hover contrast failed for light={}", light);
+
+            let comp_black = composite(pal.panel_acrylic, Color32::BLACK);
+            let comp_white = composite(pal.panel_acrylic, Color32::WHITE);
+            assert!(contrast_ratio(pal.text, comp_black) >= 7.0, "text vs panel_acrylic over BLACK failed for light={}", light);
+            assert!(contrast_ratio(pal.text, comp_white) >= 7.0, "text vs panel_acrylic over WHITE failed for light={}", light);
+        }
+
+        // Classic exact palette check
+        let cp_light = palette(true);
+        assert_eq!(cp_light.panel, Color32::from_rgb(0xF3, 0xF5, 0xFA));
+        assert_eq!(cp_light.text, Color32::from_rgb(0x1B, 0x22, 0x30));
+        assert_eq!(cp_light.text_dim, Color32::from_rgb(0x5A, 0x65, 0x78));
+
+        let cp_dark = palette(false);
+        assert_eq!(cp_dark.panel, Color32::from_rgb(15, 18, 28));
+        assert_eq!(cp_dark.text, TEXT);
+        assert_eq!(cp_dark.text_dim, TEXT_DIM);
+
+        // Smooth border alpha > classic border alpha and smooth panel_acrylic != classic
+        for &light in &[true, false] {
+            let sp = smooth_palette(light);
+            let cp = palette(light);
+            assert!(sp.border.a() > cp.border.a(), "smooth border alpha should exceed classic for light={}", light);
+            assert_ne!(sp.panel_acrylic, cp.panel_acrylic);
+        }
     }
 }

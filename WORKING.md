@@ -115,6 +115,51 @@ Rules:
 
 ## Work log
 
+### 2026-12-29 — Wi-Fi panel Connect clipped + rfkill permission + connect retry
+- **Agent:** InfinityLinuxManager subagent (code by free API-key agents: Gemini gemini-3.5-flash + gemini-3.5-flash-lite, NaraRouter mistral-medium-free attempt rejected; reviewed/applied/tested by subagent, not pushed)
+- **Commit:** pending
+- **Changed:** Network popup height 438->560 (session clamp to taskbar-24, floor 360) and dynamic network-list height reserving the selected-network footer so Connect/Cancel always fit at 1366x768 and smaller; rfkill: netdev group created in rootfs, live user in netdev/plugdev, udev rule 70-infinity-rfkill.rules (misc/rfkill GROUP=netdev MODE=0660), session root chgrp/chmod /dev/rfkill once, Settings no longer surfaces raw rfkill permission error (nmcli radio via root NetworkManager is authoritative); connect(): best-effort rfkill unblock + radio on, password only via nmcli --ask stdin, one retry after deleting stale profiles + rescan, saved-profile failure deletes stale profile and asks for password; taskbar network rescan 20s->8s so tray globe/Wi-Fi glyph and SSID update promptly.
+- **Files:** `rust-os/crates/infinity-desktop/src/bin/infinity-panel.rs`, `rust-os/crates/infinity-desktop/src/network.rs`, `rust-os/crates/infinity-control/src/settings.rs`, `rust-os/desktop/infinity-session.sh`, `build-live-iso.sh`, `WORKING.md`
+- **Checked:** reviewer cargo check + shell syntax + rc.xml parse (see slice report); hardware retest pending.
+- **Not checked:** real Wi-Fi hardware connect, rfkill on laptop, panel layout on display.
+- **Next:** boot ISO on laptop, connect at 1366x768, verify Connect visible, Settings Turn Wi-Fi on has no rfkill error, tray glyph switches to Wi-Fi + SSID.
+
+### 2026-12-29 — fix3 integration prep (boot + taskbar/smooth + mount + icons/Brave + FM glass)
+- **Agent:** InfinityLinuxManager integrator (code only by Baig free agents in the 5 slices; integrator merged/reviewed/tested mechanically, no code authored, not pushed — Wi-Fi slice merges after)
+- **Commit:** `pending` (integration prep on OS `724822c` + File Manager `a0d96cd`, both verified = remote main)
+- **Changed:** Merged 5 slices: boot splash continuous animation/text suppression; labwc taskbar vanishing fix (guarded windowRules + reconfigure watchdog) + smooth floating pill/high-contrast palettes; disk mount without password (udisks2 mount-class polkit rule live+installed, plugdev, GVfs automounter, FM mount-button contrast); menu icons everywhere + Brave dark strip + real Infinity Terminal icon (PNG/b64/SVG/hicolor); File Manager glass actually applying from Settings (opaque/glass + 60-95% opacity, single alpha layer). Only conflict was WORKING.md top entry (boot/taskbar/icons stacked verbatim); session/panel/build/install and FM paint/theme/win hunks were disjoint and applied cleanly.
+- **Files:** see slice entries below + mount/fmglass patches (OS 17 files incl. new terminal SVG; FM 6 files)
+- **Checked:** `cargo check --workspace` PASS (2 pre-existing panel warnings); `cargo test -p infinity-desktop --lib` 10/10; Settings FM-glass tests 3/3; FM `cargo test` 47/47 (stub pkg-config for missing GTK dev .pc, /tmp only); `sh -n` POSIX scripts + `bash -n` bash scripts PASS; rc.xml + terminal SVG XML parse PASS; terminal PNG identical to icons slice; `git diff --check` clean.
+- **Not checked:** real hardware (boot splash/Esc, taskbar under Brave/Settings after reconfigure, smooth pill light/dark, disk mount, Wi-Fi, FM glass, Brave strip, menu/terminal icons), QEMU/CI ISO build, installed reboot.
+- **Next:** merge Wi-Fi slice, push OS + FM, CI/QEMU, Baig hardware retest.
+
+### 2026-12-29 — Boot splash continuous animation + text suppression
+- **Agent:** InfinityLinuxManager subagent (code by free agents: Gemini gemini-3.5-flash, NaraRouter mistral-medium-free; reviewed/tested by subagent, not pushed)
+- **Commit:** `pending`
+- **Changed:** Splash paints full dark-black screen, bright art/ring (no dim), reasserts raw tty + sleep pacing so ring keeps revolving, Esc toggles boot text, cleanup leaves black. Printk stays quiet across initramfs→session handoff; session splash runs through udev/services/compositor start and stops only at login gate; session/init/udev text goes to boot log + serial, not tty0; infinity-init starts session before udev-rs, redirects udev-rs output, does not remount over existing /run; live+installed cmdline loglevel=3, udev log priority 3, cursor off.
+- **Files:** `rust-os/boot/infinity-splash.sh`, `rust-os/boot/initramfs-init.sh`, `rust-os/boot/initramfs-tools/scripts/init-bottom/infinity-splash`, `rust-os/boot/limine.conf`, `rust-os/crates/infinity-init/src/main.rs`, `rust-os/desktop/infinity-session.sh`, `rust-os/desktop/infinity-install.sh`, `WORKING.md`
+- **Checked:** `sh -n` splash/initramfs/session/init-bottom, `bash -n` installer, `cargo check -p infinity-init`, PTY splash test (frames advance, Esc both ways, survives termios reset, black cleanup).
+- **Not checked:** Real hardware, QEMU, ISO build, installed reboot.
+- **Next:** Integrate with other fix3 slices, CI/QEMU, Baig hardware boot photo.
+
+### 2026-12-29 — fix labwc taskbar vanishing under Brave/Settings, harden panel window rules, smooth pill styling & palette cache
+- **Agent:** InfinityLinuxManager subagent (code only by Baig free agents: Gemini gemini-3.5-flash-lite, NaraRouter mistral-medium-free; reviewed/applied/tested by subagent)
+- **Commit:** pending (uncommitted in taskbar clone, not pushed)
+- **Changed:** Guarded all 10 shell windowRules with `If query omnipresent=no` sentinels to prevent bare `ToggleAlwaysOnTop`/`ToggleOmnipresent`/`ToggleAlwaysOnBottom` from flipping layer/omnipresent off during settings reconfigure; moved `MoveTo`/`ResizeTo`/`Raise` outside the guard. Added panel watchdog to stamp labwc config files before reconfigure (rc.xml, environment, themerc-override, Infinity themerc) with debounced panel restart, ensuring reconfigures don't trigger crash backoffs. Set panel windows to `WindowLevel AlwaysOnTop`. Implemented smooth complete floating pill with 12px side/6px vertical margins, radius half height, layered visible shadow, top highlight, and 1.5 border_strong. Added smooth-only high-contrast light/dark palettes (panel_acrylic alpha 245, visible borders) while keeping classic palette and classic bar unchanged. Updated palette cache to be smooth-aware for taskbar-only (popups remain classic); light/smooth changes now reapply palette and request repaint. Added WCAG contrast tests including panel_acrylic composited over black/white and classic exact values.
+- **Files:** rust-os/desktop/labwc/rc.xml, rust-os/desktop/infinity-session.sh, rust-os/crates/infinity-desktop/src/theme.rs, rust-os/crates/infinity-desktop/src/bin/infinity-panel.rs, WORKING.md
+- **Checked:** cargo check --workspace PASS (2 pre-existing panel warnings); cargo test -p infinity-desktop --lib PASS 10/10 incl. test_smooth_palette_contrast_and_classic; rc.xml XML parse + placeholder substitution + guard simulation PASS (10 shell rules, layer+omnipresent stay on after 3 rule applications, no bare Toggle); sh -n infinity-session.sh PASS; watchdog debounce simulation PASS
+- **Not checked:** real hardware/labwc runtime (If action inside windowRule, reconfigure behaviour, pill visuals), QEMU/CI ISO
+- **Next:** integrator merge, push, CI, Baig hardware test open Brave/Settings apply theme/pointer, toggle smooth/light/classic
+
+### 2026-12-29 — Menu icons, Brave white strip, real Infinity Terminal icon
+- **Agent:** InfinityLinuxManager subagent (code by free API-key agents only: Gemini gemini-3.5-flash-lite, NaraRouter mistral-medium-free; reviewed/applied/tested by subagent, uncommitted, not pushed)
+- **Commit:** pending (icons slice clone)
+- **Changed:** desktop right-click menu: every row now has a real visible coloured 18px icon (was blank for Remove/Back via `_ => {}`, wrong refresh glyph for Add-app rows); Add-app rows show each app's real icon texture with glyph fallback; light/dark contrast detail colour. Panel menus: Bluetooth and volume/mute icons added (were MenuIcon::None), pin rows show Pin vs Unpin correctly with distinct glyphs. Brave: wrapper forces `--force-dark-mode` unless OS theme is light + managed BrowserThemeColor policy, so Brave's tab/title strip is dark under the labwc titlebar instead of white; sandbox unchanged. Infinity Terminal: new real terminal artwork (dark window, titlebar dots, green `>_` prompt) as bundled PNG+b64 (desktop/taskbar/Start/terminal window), scalable SVG + PNGs at 16/24/32/48/64/96/128/256 in hicolor under `infinity-terminal` and generic `utilities-terminal` alias (File Manager/Settings/GTK lookup, labwc titlebar/Alt+Tab via app_id), desktop entry Categories=System;TerminalEmulator; + StartupWMClass + Keywords.
+- **Files:** `rust-os/crates/infinity-desktop/src/main.rs`, `rust-os/crates/infinity-desktop/src/bin/infinity-panel.rs`, `build-live-iso.sh`, `rust-os/crates/infinity-desktop/assets/infinity-terminal.png` (+`.b64`, new `.svg`), `WORKING.md`
+- **Checked:** `cargo check -p infinity-desktop` pass; `cargo test -p infinity-desktop --lib` 9/9 pass; `bash -n build-live-iso.sh`; rc.xml + terminal SVG XML parse; Brave wrapper simulated dark/light/missing-settings (force-dark only when not light) and policy JSON parses; terminal icon install block simulated in fake rootfs: SVG + all 8 PNG sizes + utilities-terminal aliases created (PIL resize fallback when no SVG rasterizer); b64 roundtrip; terminal icon preview checked at 16-256px.
+- **Not checked:** UI on a display/hardware (menu rendering, Brave strip on real Brave profile, labwc titlebar icon); full ISO build.
+- **Next:** integrate with other fix slices, push, CI ISO, hardware retest right-click menu + Brave + terminal icon everywhere.
+
 ### 2026-12-28 — Boot animation fix (splash actually shows live + installed)
 - **Agent:** InfinityLinuxManager subagent (code by free API-key agents: Gemini gemini-3.5-flash/flash-lite, NaraRouter mistral-medium-free; reviewed/applied/tested by subagent, not pushed)
 - **Commit:** pending (boot-work copy, staged mega-fix preserved)

@@ -40,64 +40,139 @@ fn log(msg: &str) {
 
 // Desktop icon order file lives in the desktop user's home folder.
 fn draw_menu_icon(painter: &egui::Painter, center: Pos2, kind: &str, color: Color32) {
-    let s = 14.0;
+    let s = 18.0;
     let r = Rect::from_center_size(center, Vec2::splat(s));
+    // Detail colour that contrasts with `color` in light and dark menus.
+    let fg = if color.r() as u32 + color.g() as u32 + color.b() as u32 > 384 {
+        Color32::from_rgb(27, 34, 48)
+    } else {
+        Color32::WHITE
+    };
+
+    let draw_badge = |p: &egui::Painter, pos: Pos2| {
+        p.circle_filled(pos, 5.0, Color32::from_rgb(40, 160, 80));
+        p.line_segment([pos + Vec2::new(-2.5, 0.0), pos + Vec2::new(2.5, 0.0)], Stroke::new(1.8, Color32::WHITE));
+        p.line_segment([pos + Vec2::new(0.0, -2.5), pos + Vec2::new(0.0, 2.5)], Stroke::new(1.8, Color32::WHITE));
+    };
+
     match kind {
         "folder" => {
-            let rect = Rect::from_min_max(r.min + Vec2::new(0.0, 3.0), r.max);
-            painter.rect_filled(rect, Rounding::same(2.0), color);
-            painter.rect_filled(Rect::from_min_max(rect.min, rect.min + Vec2::new(6.0, 3.0)), Rounding::same(1.0), color);
+            let amber = Color32::from_rgb(230, 160, 40);
+            let rect = Rect::from_min_max(r.min + Vec2::new(1.0, 5.0), r.max - Vec2::new(1.0, 1.0));
+            painter.rect_filled(rect, Rounding::same(3.0), amber);
+            let tab = Rect::from_min_max(rect.min + Vec2::new(0.0, -4.0), rect.min + Vec2::new(8.0, 0.0));
+            painter.rect_filled(tab, Rounding::same(2.0), amber);
         }
         "doc" => {
-            painter.rect_filled(r, Rounding::same(2.0), color);
-            let line_color = Color32::from_black_alpha(100);
-            painter.line_segment([r.min + Vec2::new(3.0, 4.0), r.min + Vec2::new(11.0, 4.0)], Stroke::new(1.0, line_color));
-            painter.line_segment([r.min + Vec2::new(3.0, 7.0), r.min + Vec2::new(11.0, 7.0)], Stroke::new(1.0, line_color));
-            painter.line_segment([r.min + Vec2::new(3.0, 10.0), r.min + Vec2::new(9.0, 10.0)], Stroke::new(1.0, line_color));
+            let page_bg = Color32::from_rgb(240, 240, 245);
+            let rect = Rect::from_center_size(center, Vec2::new(14.0, 16.0));
+            painter.rect_filled(rect, Rounding::same(2.5), page_bg);
+            let line_col = Color32::from_rgb(100, 110, 130);
+            let lw = 1.6;
+            painter.line_segment([rect.min + Vec2::new(3.0, 4.0), rect.min + Vec2::new(11.0, 4.0)], Stroke::new(lw, line_col));
+            painter.line_segment([rect.min + Vec2::new(3.0, 7.0), rect.min + Vec2::new(11.0, 7.0)], Stroke::new(lw, line_col));
+            painter.line_segment([rect.min + Vec2::new(3.0, 10.0), rect.min + Vec2::new(8.0, 10.0)], Stroke::new(lw, line_col));
         }
         "terminal" => {
-            painter.rect_filled(r, Rounding::same(2.5), Color32::from_rgb(20, 24, 33));
-            painter.line_segment([r.min + Vec2::new(3.0, 3.0), r.min + Vec2::new(7.0, 7.0)], Stroke::new(1.2, color));
-            painter.line_segment([r.min + Vec2::new(3.0, 11.0), r.min + Vec2::new(7.0, 7.0)], Stroke::new(1.2, color));
-            painter.line_segment([r.min + Vec2::new(8.0, 11.0), r.min + Vec2::new(12.0, 11.0)], Stroke::new(1.2, color));
+            painter.rect_filled(r, Rounding::same(4.0), Color32::from_rgb(24, 28, 38));
+            let green = Color32::from_rgb(60, 220, 100);
+            let lw = 1.8;
+            let p = r.min + Vec2::new(4.0, 5.0);
+            painter.line_segment([p, p + Vec2::new(4.0, 4.0)], Stroke::new(lw, green));
+            painter.line_segment([p + Vec2::new(4.0, 4.0), p + Vec2::new(0.0, 8.0)], Stroke::new(lw, green));
+            painter.line_segment([p + Vec2::new(6.0, 8.0), p + Vec2::new(10.0, 8.0)], Stroke::new(lw, green));
         }
         "wallpaper" => {
-            painter.rect_stroke(r, Rounding::same(2.0), Stroke::new(1.0, color));
-            painter.circle_filled(r.min + Vec2::new(4.5, 4.5), 2.0, color);
-            painter.line_segment([r.min + Vec2::new(2.0, 11.0), r.min + Vec2::new(6.0, 7.0)], Stroke::new(1.0, color));
-            painter.line_segment([r.min + Vec2::new(6.0, 7.0), r.min + Vec2::new(11.0, 11.0)], Stroke::new(1.0, color));
+            let bg = Color32::from_rgb(50, 90, 180);
+            painter.rect_filled(r, Rounding::same(3.0), bg);
+            painter.circle_filled(r.min + Vec2::new(5.0, 5.0), 2.5, Color32::from_rgb(255, 220, 100));
+            let mountain = vec![
+                r.min + Vec2::new(2.0, 15.0),
+                r.min + Vec2::new(7.0, 8.0),
+                r.min + Vec2::new(11.0, 13.0),
+                r.min + Vec2::new(15.0, 7.0),
+                r.min + Vec2::new(16.0, 15.0),
+            ];
+            painter.add(egui::Shape::convex_polygon(mountain, Color32::from_rgb(80, 140, 80), Stroke::NONE));
         }
         "display" => {
-            let monitor = Rect::from_min_max(r.min, r.min + Vec2::new(14.0, 10.0));
-            painter.rect_stroke(monitor, Rounding::same(1.5), Stroke::new(1.0, color));
-            painter.line_segment([Pos2::new(r.center().x - 1.0, monitor.bottom()), Pos2::new(r.center().x - 1.0, r.bottom())], Stroke::new(1.0, color));
-            painter.line_segment([Pos2::new(r.center().x - 4.0, r.bottom()), Pos2::new(r.center().x + 3.0, r.bottom())], Stroke::new(1.0, color));
+            let screen = Rect::from_min_max(r.min + Vec2::new(1.0, 2.0), r.max - Vec2::new(1.0, 5.0));
+            painter.rect_filled(screen, Rounding::same(2.0), Color32::from_rgb(40, 110, 200));
+            painter.rect_stroke(screen, Rounding::same(2.0), Stroke::new(1.6, color));
+            let cx = center.x;
+            painter.line_segment([Pos2::new(cx, screen.bottom()), Pos2::new(cx, r.bottom() - 2.0)], Stroke::new(1.8, color));
+            painter.line_segment([Pos2::new(cx - 4.0, r.bottom() - 2.0), Pos2::new(cx + 4.0, r.bottom() - 2.0)], Stroke::new(1.8, color));
         }
         "screenshot" => {
-            let body = Rect::from_min_max(r.min + Vec2::new(0.0, 3.0), r.max);
-            painter.rect_filled(body, Rounding::same(2.0), color);
-            painter.rect_filled(Rect::from_min_max(r.min + Vec2::new(4.0, 1.0), r.min + Vec2::new(10.0, 3.0)), Rounding::same(1.0), color);
-            painter.circle_filled(body.center(), 3.0, Color32::from_rgb(30, 34, 45));
+            let body = Rect::from_min_max(r.min + Vec2::new(1.0, 4.0), r.max - Vec2::new(1.0, 1.0));
+            painter.rect_filled(body, 2.0, color);
+            let bump = Rect::from_min_max(r.min + Vec2::new(5.0, 1.0), r.min + Vec2::new(13.0, 4.0));
+            painter.rect_filled(bump, 1.0, color);
+            painter.circle_filled(center, 2.5, fg);
         }
         "drives" => {
-            painter.rect_stroke(r, Rounding::same(3.0), Stroke::new(1.0, color));
-            painter.circle_filled(r.min + Vec2::new(11.0, 4.0), 1.5, color);
-            painter.circle_filled(r.min + Vec2::new(11.0, 8.0), 1.5, color);
+            painter.rect_filled(r, 4.0, color);
+            painter.circle_filled(center + Vec2::new(-4.0, -3.0), 1.5, fg);
+            painter.circle_filled(center + Vec2::new(-1.0, -3.0), 1.5, fg);
+            painter.line_segment([center + Vec2::new(-5.0, 2.0), center + Vec2::new(5.0, 2.0)], Stroke::new(1.5, fg));
         }
         "refresh" => {
             theme::draw_restart(painter, center, color);
         }
         "open" => {
-            painter.line_segment([r.min + Vec2::new(4.0, 2.0), r.min + Vec2::new(4.0, 12.0)], Stroke::new(1.5, color));
-            painter.line_segment([r.min + Vec2::new(4.0, 2.0), r.min + Vec2::new(12.0, 7.0)], Stroke::new(1.5, color));
-            painter.line_segment([r.min + Vec2::new(4.0, 12.0), r.min + Vec2::new(12.0, 7.0)], Stroke::new(1.5, color));
+            painter.circle_filled(center, 8.0, Color32::from_rgb(50, 180, 90));
+            let p = center;
+            painter.line_segment([p + Vec2::new(-2.0, -4.0), p + Vec2::new(3.0, 0.0)], Stroke::new(2.2, Color32::WHITE));
+            painter.line_segment([p + Vec2::new(3.0, 0.0), p + Vec2::new(-2.0, 4.0)], Stroke::new(2.2, Color32::WHITE));
         }
         "select" => {
-            let box_rect = Rect::from_center_size(center, Vec2::splat(12.0));
-            painter.rect_stroke(box_rect, Rounding::same(2.0), Stroke::new(1.0, color));
-            theme::draw_check(painter, box_rect.center(), color);
+            painter.rect_filled(r, 4.0, color);
+            theme::draw_check(painter, center, fg);
         }
-        _ => {}
+        "remove" => {
+            let can = Rect::from_center_size(center + Vec2::new(0.0, 1.0), Vec2::new(12.0, 12.0));
+            let red = Color32::from_rgb(220, 60, 60);
+            painter.rect_filled(can, Rounding::same(2.5), red);
+            let lid = Rect::from_min_max(can.min + Vec2::new(-2.0, -3.0), can.min + Vec2::new(14.0, -1.0));
+            painter.rect_filled(lid, Rounding::same(1.0), red);
+            painter.line_segment([center + Vec2::new(-1.0, -6.0), center + Vec2::new(1.0, -6.0)], Stroke::new(1.8, red));
+        }
+        "back" => {
+            painter.circle_filled(center, 8.0, color);
+            painter.line_segment([center + Vec2::new(2.0, -4.0), center + Vec2::new(-3.0, 0.0)], Stroke::new(2.2, fg));
+            painter.line_segment([center + Vec2::new(-3.0, 0.0), center + Vec2::new(2.0, 4.0)], Stroke::new(2.2, fg));
+        }
+        "add-app" => {
+            let start = r.min + Vec2::new(1.0, 1.0);
+            for y in 0..2 {
+                for x in 0..2 {
+                    let pos = start + Vec2::new((x * 8) as f32, (y * 8) as f32);
+                    painter.rect_filled(Rect::from_min_size(pos, Vec2::splat(6.0)), 1.5, color);
+                }
+            }
+            let badge_center = r.max - Vec2::new(3.0, 3.0);
+            painter.circle_filled(badge_center, 5.0, Color32::from_rgb(46, 204, 113));
+            painter.line_segment([badge_center + Vec2::new(-2.0, 0.0), badge_center + Vec2::new(2.0, 0.0)], Stroke::new(1.5, Color32::WHITE));
+            painter.line_segment([badge_center + Vec2::new(0.0, -2.0), badge_center + Vec2::new(0.0, 2.0)], Stroke::new(1.5, Color32::WHITE));
+        }
+        "add-path" => {
+            let amber = Color32::from_rgb(230, 160, 40);
+            let rect = Rect::from_min_max(r.min + Vec2::new(1.0, 5.0), r.max - Vec2::new(3.0, 1.0));
+            painter.rect_filled(rect, Rounding::same(3.0), amber);
+            let tab = Rect::from_min_max(rect.min + Vec2::new(0.0, -4.0), rect.min + Vec2::new(7.0, 0.0));
+            painter.rect_filled(tab, Rounding::same(2.0), amber);
+            draw_badge(painter, r.max - Vec2::new(3.0, 3.0));
+        }
+        "app" => {
+            painter.rect_filled(r, 4.0, color);
+            for &(dx, dy) in &[(-3.0, -3.0), (3.0, -3.0), (-3.0, 3.0), (3.0, 3.0)] {
+                painter.circle_filled(center + Vec2::new(dx, dy), 1.5, fg);
+            }
+        }
+        _ => {
+            painter.rect_filled(r, 4.0, color);
+            painter.rect_stroke(r.shrink(2.0), Rounding::same(2.0), Stroke::new(1.0, fg));
+        }
     }
 }
 
@@ -950,23 +1025,33 @@ impl DesktopApp {
             name
         });
         let terminal_dir = target.as_ref().and_then(|k| self.terminal_dir_for(k));
-        let removed_builtins: Vec<(String, String)> = DESKTOP_APPS.iter().filter_map(|app_id| {
-            let slug = app_slug(*app_id);
-            if !self.items.iter().any(|i| i.key == slug) {
-                let name = app_entry(*app_id).name.to_string();
-                Some((slug.to_string(), name))
-            } else {
-                None
-            }
-        }).collect();
-        let installed_list: Vec<(String, String)> = self.installed.iter().filter_map(|ia| {
-            let key = ia.id.clone();
-            if !self.items.iter().any(|i| i.key == key) {
-                Some((key, ia.name.clone()))
-            } else {
-                None
-            }
-        }).collect();
+        // Real app icons for the Add-app rows, resolved before the menu Area.
+        let menu_icon_px = (18.0 * ctx.pixels_per_point()).ceil().clamp(18.0, 72.0) as u32;
+        let removed_builtins: Vec<(String, String, Option<egui::TextureHandle>)> =
+            DESKTOP_APPS.iter().filter_map(|app_id| {
+                let slug = app_slug(*app_id);
+                if !self.items.iter().any(|i| i.key == slug) {
+                    let entry = app_entry(*app_id);
+                    let tex = self.icons.texture(ctx, entry.icon, menu_icon_px);
+                    Some((slug.to_string(), entry.name.to_string(), tex))
+                } else {
+                    None
+                }
+            }).collect();
+        let installed_list: Vec<(String, String, Option<egui::TextureHandle>)> =
+            self.installed.iter().filter_map(|ia| {
+                let key = ia.id.clone();
+                if !self.items.iter().any(|i| i.key == key) {
+                    let tex = if ia.icon.is_empty() {
+                        None
+                    } else {
+                        self.icons.texture_for_name(ctx, &ia.icon, menu_icon_px)
+                    };
+                    Some((key, ia.name.clone(), tex))
+                } else {
+                    None
+                }
+            }).collect();
         let home = system::home_dir();
         let desktop_dir = format!("{home}/Desktop");
         let terminal_here = if std::path::Path::new(&desktop_dir).is_dir() { desktop_dir } else { home.clone() };
@@ -997,14 +1082,24 @@ impl DesktopApp {
                 theme::menu_frame(&pal).show(ui, |ui| {
                     ui.set_width(280.0);
 
-                    let menu_row = |ui: &mut egui::Ui, label: &str, kind: &str, pal: &theme::Palette| -> bool {
+                    let menu_row = |ui: &mut egui::Ui, label: &str, kind: &str, tex: Option<&egui::TextureHandle>, pal: &theme::Palette| -> bool {
                         let (rect, resp) = ui.allocate_exact_size(egui::vec2(272.0, 34.0), egui::Sense::click());
                         let hovered = resp.hovered();
                         if hovered {
                             ui.painter().rect_filled(rect, 6.0, pal.menu_hover);
                         }
                         let icon_center = Pos2::new(rect.min.x + 18.0, rect.center().y);
-                        draw_menu_icon(ui.painter(), icon_center, kind, pal.text);
+                        if let Some(tex) = tex {
+                            let icon_rect = Rect::from_center_size(icon_center, Vec2::splat(18.0));
+                            ui.painter().image(
+                                tex.id(),
+                                icon_rect,
+                                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                                Color32::WHITE,
+                            );
+                        } else {
+                            draw_menu_icon(ui.painter(), icon_center, kind, pal.text);
+                        }
                         ui.painter().text(
                             Pos2::new(rect.min.x + 38.0, rect.center().y),
                             egui::Align2::LEFT_CENTER,
@@ -1019,90 +1114,90 @@ impl DesktopApp {
                         MenuSection::Main => {
                             if let Some(key) = target {
                                 if let Some(name) = target_name {
-                                    if menu_row(ui, &format!("Open \"{}\"", name), "open", &pal) {
+                                    if menu_row(ui, &format!("Open \"{}\"", name), "open", None, &pal) {
                                         action = Some(MenuAction::Open(key.clone()));
                                     }
                                 }
                                 if terminal_dir.is_some() {
-                                    if menu_row(ui, "Open Terminal here", "terminal", &pal) {
+                                    if menu_row(ui, "Open Terminal here", "terminal", None, &pal) {
                                         action = Some(MenuAction::OpenTerm(terminal_dir.unwrap()));
                                     }
                                 }
-                                if menu_row(ui, "Icon size", "display", &pal) {
+                                if menu_row(ui, "Icon size", "display", None, &pal) {
                                     action = Some(MenuAction::Section(MenuSection::IconSize));
                                 }
-                                if menu_row(ui, "Remove from desktop", "unknown", &pal) {
+                                if menu_row(ui, "Remove from desktop", "remove", None, &pal) {
                                     action = Some(MenuAction::Remove(key.clone()));
                                 }
-                                if menu_row(ui, "Select", "select", &pal) {
+                                if menu_row(ui, "Select", "select", None, &pal) {
                                     action = Some(MenuAction::Select(key));
                                 }
                             } else {
-                                if menu_row(ui, "New folder", "folder", &pal) {
+                                if menu_row(ui, "New folder", "folder", None, &pal) {
                                     action = Some(MenuAction::NewFolder);
                                 }
-                                if menu_row(ui, "New document", "doc", &pal) {
+                                if menu_row(ui, "New document", "doc", None, &pal) {
                                     action = Some(MenuAction::NewDoc);
                                 }
                                 for tpl in &templates {
                                     if let Some(name) = tpl.file_name() {
                                         let (stem, _) = split_stem_ext(&name.to_string_lossy());
-                                        if menu_row(ui, &format!("New {stem}"), "doc", &pal) {
+                                        if menu_row(ui, &format!("New {stem}"), "doc", None, &pal) {
                                             action = Some(MenuAction::NewTemplate(tpl.clone()));
                                         }
                                     }
                                 }
                                 theme::menu_separator(ui, &pal);
-                                if menu_row(ui, "Add app shortcut", "refresh", &pal) {
+                                if menu_row(ui, "Add app shortcut", "add-app", None, &pal) {
                                     action = Some(MenuAction::Section(MenuSection::AddApp));
                                 }
-                                if menu_row(ui, "Add file/folder shortcut", "folder", &pal) {
+                                if menu_row(ui, "Add file/folder shortcut", "add-path", None, &pal) {
                                     action = Some(MenuAction::Section(MenuSection::AddPath));
                                 }
                                 theme::menu_separator(ui, &pal);
                                 if !desktop_terminal_dir.is_empty() {
-                                    if menu_row(ui, "Open Terminal here", "terminal", &pal) {
+                                    if menu_row(ui, "Open Terminal here", "terminal", None, &pal) {
                                         action = Some(MenuAction::OpenTerm(desktop_terminal_dir));
                                     }
                                 }
-                                if menu_row(ui, "Open Terminal", "terminal", &pal) {
+                                if menu_row(ui, "Open Terminal", "terminal", None, &pal) {
                                     action = Some(MenuAction::OpenTermHome);
                                 }
-                                if menu_row(ui, "Change wallpaper", "wallpaper", &pal) {
+                                if menu_row(ui, "Change wallpaper", "wallpaper", None, &pal) {
                                     action = Some(MenuAction::Wallpaper);
                                 }
-                                if menu_row(ui, "Display settings", "display", &pal) {
+                                if menu_row(ui, "Display settings", "display", None, &pal) {
                                     action = Some(MenuAction::Display);
                                 }
-                                if menu_row(ui, "Icon size", "display", &pal) {
+                                if menu_row(ui, "Icon size", "display", None, &pal) {
                                     action = Some(MenuAction::Section(MenuSection::IconSize));
                                 }
                                 theme::menu_separator(ui, &pal);
-                                if menu_row(ui, "Take screenshot", "screenshot", &pal) {
+                                if menu_row(ui, "Take screenshot", "screenshot", None, &pal) {
                                     action = Some(MenuAction::Screenshot);
                                 }
-                                if menu_row(ui, "This PC (Disks)", "drives", &pal) {
+                                if menu_row(ui, "This PC (Disks)", "drives", None, &pal) {
                                     action = Some(MenuAction::ThisPc);
                                 }
-                                if menu_row(ui, "Refresh desktop", "refresh", &pal) {
+                                if menu_row(ui, "Refresh desktop", "refresh", None, &pal) {
                                     action = Some(MenuAction::Refresh);
                                 }
                             }
                         }
                         MenuSection::AddApp => {
-                            if menu_row(ui, "← Back", "unknown", &pal) {
+                            if menu_row(ui, "← Back", "back", None, &pal) {
                                 action = Some(MenuAction::Back);
                             }
                             theme::menu_separator(ui, &pal);
                             egui::ScrollArea::vertical().max_height(340.0).show(ui, |ui| {
                                 let mut add_slug = None;
-                                for (slug, name) in removed_builtins {
-                                    if menu_row(ui, &name, "refresh", &pal) {
+                                for (slug, name, tex) in removed_builtins {
+                                    if menu_row(ui, &name, "app", tex.as_ref(), &pal) {
                                         add_slug = Some(slug);
                                     }
                                 }
-                                for (key, name) in installed_list {
-                                    if menu_row(ui, &name, "refresh", &pal) {
+                                for (key, name, tex) in installed_list {
+                                    if menu_row(ui, &name, "app", tex.as_ref(), &pal) {
                                         add_slug = Some(key);
                                     }
                                 }
@@ -1112,7 +1207,7 @@ impl DesktopApp {
                             });
                         }
                         MenuSection::AddPath => {
-                            if menu_row(ui, "← Back", "unknown", &pal) {
+                            if menu_row(ui, "← Back", "back", None, &pal) {
                                 action = Some(MenuAction::Back);
                             }
                             theme::menu_separator(ui, &pal);
@@ -1142,21 +1237,21 @@ impl DesktopApp {
                             });
                         }
                         MenuSection::IconSize => {
-                            if menu_row(ui, "← Back", "unknown", &pal) {
+                            if menu_row(ui, "← Back", "back", None, &pal) {
                                 action = Some(MenuAction::Back);
                             }
                             theme::menu_separator(ui, &pal);
                             let item_target = target.clone();
-                            if menu_row(ui, "Small (42px)", "display", &pal) {
+                            if menu_row(ui, "Small (42px)", "display", None, &pal) {
                                 action = Some(MenuAction::SetIconSize(item_target.clone(), 42.0));
                             }
-                            if menu_row(ui, "Medium (54px)", "display", &pal) {
+                            if menu_row(ui, "Medium (54px)", "display", None, &pal) {
                                 action = Some(MenuAction::SetIconSize(item_target.clone(), 54.0));
                             }
-                            if menu_row(ui, "Large (72px)", "display", &pal) {
+                            if menu_row(ui, "Large (72px)", "display", None, &pal) {
                                 action = Some(MenuAction::SetIconSize(item_target.clone(), 72.0));
                             }
-                            if menu_row(ui, "Extra Large (96px)", "display", &pal) {
+                            if menu_row(ui, "Extra Large (96px)", "display", None, &pal) {
                                 action = Some(MenuAction::SetIconSize(item_target, 96.0));
                             }
                         }

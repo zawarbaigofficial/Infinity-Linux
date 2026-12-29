@@ -48,7 +48,7 @@ pub(crate) fn mark_taskbar() {
 /// Cached for one second so drawing code can call it freely.
 fn pal() -> theme::Palette {
     thread_local! {
-        static CACHE: std::cell::Cell<(u64, bool, bool)> = const { std::cell::Cell::new((0, false, false)) };
+        static CACHE: std::cell::Cell<(u64, bool, bool, bool)> = const { std::cell::Cell::new((0, false, false, false)) };
     }
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -56,17 +56,23 @@ fn pal() -> theme::Palette {
         .unwrap_or(0);
     let is_tb = IS_TASKBAR.load(Ordering::Relaxed);
     CACHE.with(|c| {
-        let (at, light, tb) = c.get();
+        let (at, light, smooth, tb) = c.get();
         if at != now || tb != is_tb {
-            let light = if is_tb {
-                system::load_prefs().taskbar_light()
+            let prefs = system::load_prefs();
+            let cur_smooth = prefs.smooth();
+            let cur_light = if is_tb { prefs.taskbar_light() } else { prefs.menus_light() };
+            c.set((now, cur_light, cur_smooth, is_tb));
+            if is_tb && cur_smooth {
+                theme::smooth_palette(cur_light)
             } else {
-                system::load_prefs().menus_light()
-            };
-            c.set((now, light, is_tb));
-            theme::palette(light)
+                theme::palette(cur_light)
+            }
         } else {
-            theme::palette(light)
+            if tb && smooth {
+                theme::smooth_palette(light)
+            } else {
+                theme::palette(light)
+            }
         }
     })
 }
@@ -109,7 +115,8 @@ where
             .with_decorations(false)
             .with_inner_size(size)
             .with_resizable(false)
-            .with_transparent(true),
+            .with_transparent(true)
+            .with_window_level(egui::WindowLevel::AlwaysOnTop),
         ..Default::default()
     };
     let is_tb = app_id == "infinity-taskbar";
@@ -123,7 +130,11 @@ where
             } else {
                 prefs.menus_light()
             };
-            theme::apply_mode(&cc.egui_ctx, light);
+            if is_tb && prefs.smooth() {
+                theme::apply_palette(&cc.egui_ctx, &theme::smooth_palette(light));
+            } else {
+                theme::apply_mode(&cc.egui_ctx, light);
+            }
             egui_extras::install_image_loaders(&cc.egui_ctx);
             Ok(Box::new(build(cc)) as Box<dyn eframe::App>)
         }),
@@ -206,108 +217,149 @@ enum MenuIcon {
     Smooth,
     TaskManager,
     Folder,
+    Bluetooth,
+    Volume,
+    VolumeMuted,
 }
 
 fn draw_menu_icon(p: &egui::Painter, center: Pos2, icon: MenuIcon, color: Color32, accent: Color32) {
     match icon {
-    MenuIcon::None => {}
-    MenuIcon::Check => {
-        theme::draw_check(p, center, color);
-    }
-    MenuIcon::Power => {
-        theme::draw_power(p, center, color);
-    }
-    MenuIcon::Restart => {
-        theme::draw_restart(p, center, color);
-    }
-    MenuIcon::Lock => {
-        theme::draw_lock(p, center, color);
-    }
-    MenuIcon::Globe => {
-        theme::draw_globe(p, center, 7.0, color);
-    }
-    MenuIcon::Wifi => {
-        apps::draw_wifi_glyph(p, center + Vec2::new(0.0, 2.0), color);
-    }
-    MenuIcon::Settings => {
-        p.circle_stroke(center, 5.0, Stroke::new(1.3, color));
-        for i in 0..4 {
-            let angle = i as f32 * std::f32::consts::FRAC_PI_2;
-            let dir = Vec2::angled(angle);
-            p.line_segment([center + dir * 5.0, center + dir * 7.5], Stroke::new(1.3, color));
+        MenuIcon::None => {}
+        MenuIcon::Check => {
+            theme::draw_check(p, center, color);
         }
-    }
-    MenuIcon::Pin => {
-        p.line_segment([center + Vec2::new(-3.0, -5.0), center + Vec2::new(3.0, 5.0)], Stroke::new(1.3, color));
-        p.line_segment([center + Vec2::new(-5.0, -5.0), center + Vec2::new(-1.0, -5.0)], Stroke::new(1.5, color));
-    }
-    MenuIcon::Unpin => {
-        p.line_segment([center + Vec2::new(-3.0, -5.0), center + Vec2::new(3.0, 5.0)], Stroke::new(1.3, color));
-        p.line_segment([center + Vec2::new(2.0, -5.0), center + Vec2::new(5.0, -2.0)], Stroke::new(1.3, color));
-    }
-    MenuIcon::Close => {
-        theme::draw_close_x(p, center, color);
-    }
-    MenuIcon::Minimize => {
-        p.line_segment([center + Vec2::new(-5.0, 1.0), center + Vec2::new(5.0, 1.0)], Stroke::new(1.3, color));
-    }
-    MenuIcon::Maximize => {
-        p.rect_stroke(Rect::from_center_size(center, Vec2::splat(10.0)), Rounding::same(1.5), Stroke::new(1.3, color));
-    }
-    MenuIcon::Restore => {
-        p.rect_stroke(Rect::from_center_size(center + Vec2::new(-1.5, 1.5), Vec2::splat(8.0)), Rounding::same(1.0), Stroke::new(1.1, color));
-        p.rect_stroke(Rect::from_center_size(center + Vec2::new(1.5, -1.5), Vec2::splat(8.0)), Rounding::same(1.0), Stroke::new(1.1, color));
-    }
-    MenuIcon::Switch => {
-        p.rect_stroke(Rect::from_center_size(center + Vec2::new(-2.0, -2.0), Vec2::new(9.0, 7.0)), Rounding::same(1.0), Stroke::new(1.1, color));
-        p.rect_stroke(Rect::from_center_size(center + Vec2::new(2.0, 2.0), Vec2::new(9.0, 7.0)), Rounding::same(1.0), Stroke::new(1.1, color));
-    }
-    MenuIcon::Search => {
-        p.circle_stroke(center + Vec2::new(-1.5, -1.5), 4.5, Stroke::new(1.3, color));
-        p.line_segment([center + Vec2::new(1.5, 1.5), center + Vec2::new(5.5, 5.5)], Stroke::new(1.3, color));
-    }
-    MenuIcon::Desktop => {
-        p.rect_stroke(Rect::from_center_size(center, Vec2::new(12.0, 9.0)), Rounding::same(1.5), Stroke::new(1.3, color));
-        p.line_segment([center + Vec2::new(-3.0, 5.5), center + Vec2::new(3.0, 5.5)], Stroke::new(1.3, color));
-    }
-    MenuIcon::Sun => {
-        p.circle_filled(center, 3.5, color);
-        for i in 0..4 {
-            let angle = i as f32 * std::f32::consts::FRAC_PI_2;
-            let dir = Vec2::angled(angle);
-            p.line_segment([center + dir * 5.0, center + dir * 7.0], Stroke::new(1.2, color));
+        MenuIcon::Power => {
+            theme::draw_power(p, center, color);
         }
-    }
-    MenuIcon::Moon => {
-        p.circle_filled(center, 4.5, color);
-        p.circle_filled(center + Vec2::new(2.0, -1.0), 3.8, pal().acrylic);
-    }
-    MenuIcon::AlignCenter => {
-        p.line_segment([center + Vec2::new(-5.0, -4.0), center + Vec2::new(5.0, -4.0)], Stroke::new(1.3, color));
-        p.line_segment([center + Vec2::new(-3.0, 0.0), center + Vec2::new(3.0, 0.0)], Stroke::new(1.3, color));
-        p.line_segment([center + Vec2::new(-5.0, 4.0), center + Vec2::new(5.0, 4.0)], Stroke::new(1.3, color));
-    }
-    MenuIcon::AlignLeft => {
-        p.line_segment([center + Vec2::new(-5.0, -4.0), center + Vec2::new(5.0, -4.0)], Stroke::new(1.3, color));
-        p.line_segment([center + Vec2::new(-5.0, 0.0), center + Vec2::new(1.0, 0.0)], Stroke::new(1.3, color));
-        p.line_segment([center + Vec2::new(-5.0, 4.0), center + Vec2::new(5.0, 4.0)], Stroke::new(1.3, color));
-    }
-    MenuIcon::Classic => {
-        p.rect_filled(Rect::from_center_size(center, Vec2::new(13.0, 10.0)), Rounding::same(2.0), color);
-    }
-    MenuIcon::Smooth => {
-        p.rect_filled(Rect::from_center_size(center, Vec2::new(13.0, 8.0)), Rounding::same(4.0), color);
-    }
-    MenuIcon::TaskManager => {
-        p.rect_stroke(Rect::from_center_size(center, Vec2::new(12.0, 10.0)), Rounding::same(1.5), Stroke::new(1.3, color));
-        p.line_segment([center + Vec2::new(-4.0, 1.0), center + Vec2::new(-1.0, -2.0)], Stroke::new(1.3, accent));
-        p.line_segment([center + Vec2::new(-1.0, -2.0), center + Vec2::new(1.0, 3.0)], Stroke::new(1.3, accent));
-        p.line_segment([center + Vec2::new(1.0, 3.0), center + Vec2::new(4.0, -2.0)], Stroke::new(1.3, accent));
-    }
-    MenuIcon::Folder => {
-        p.rect_filled(Rect::from_min_max(center + Vec2::new(-6.0, -3.0), center + Vec2::new(6.0, 5.0)), Rounding::same(1.5), color);
-        p.rect_filled(Rect::from_min_max(center + Vec2::new(-6.0, -6.0), center + Vec2::new(-1.0, -3.0)), Rounding::same(1.0), color);
-    }
+        MenuIcon::Restart => {
+            theme::draw_restart(p, center, color);
+        }
+        MenuIcon::Lock => {
+            theme::draw_lock(p, center, color);
+        }
+        MenuIcon::Globe => {
+            theme::draw_globe(p, center, 7.0, color);
+        }
+        MenuIcon::Wifi => {
+            apps::draw_wifi_glyph(p, center + Vec2::new(0.0, 2.0), color);
+        }
+        MenuIcon::Settings => {
+            p.circle_stroke(center, 5.0, Stroke::new(1.3, color));
+            for i in 0..4 {
+                let angle = i as f32 * std::f32::consts::FRAC_PI_2;
+                let dir = Vec2::angled(angle);
+                p.line_segment([center + dir * 5.0, center + dir * 7.5], Stroke::new(1.3, color));
+            }
+        }
+        MenuIcon::Pin => {
+            p.circle_filled(center + Vec2::new(0.0, -3.0), 3.5, accent);
+            p.line_segment([center, center + Vec2::new(0.0, 7.0)], Stroke::new(2.0, color));
+            p.line_segment([center + Vec2::new(-4.5, 0.5), center + Vec2::new(4.5, 0.5)], Stroke::new(1.8, color));
+        }
+        MenuIcon::Unpin => {
+            p.circle_stroke(center + Vec2::new(0.0, -3.0), 3.5, Stroke::new(1.8, color));
+            p.line_segment([center, center + Vec2::new(0.0, 5.0)], Stroke::new(2.0, color));
+            p.line_segment([center + Vec2::new(-4.5, 0.5), center + Vec2::new(4.5, 0.5)], Stroke::new(1.8, color));
+            p.line_segment([center + Vec2::new(-6.0, 6.0), center + Vec2::new(6.0, -6.0)], Stroke::new(1.8, Color32::from_rgb(0xE5, 0x48, 0x4D)));
+        }
+        MenuIcon::Close => {
+            theme::draw_close_x(p, center, color);
+        }
+        MenuIcon::Minimize => {
+            p.line_segment([center + Vec2::new(-5.0, 1.0), center + Vec2::new(5.0, 1.0)], Stroke::new(1.3, color));
+        }
+        MenuIcon::Maximize => {
+            p.rect_stroke(Rect::from_center_size(center, Vec2::splat(10.0)), Rounding::same(1.5), Stroke::new(1.3, color));
+        }
+        MenuIcon::Restore => {
+            p.rect_stroke(Rect::from_center_size(center + Vec2::new(-1.5, 1.5), Vec2::splat(8.0)), Rounding::same(1.0), Stroke::new(1.1, color));
+            p.rect_stroke(Rect::from_center_size(center + Vec2::new(1.5, -1.5), Vec2::splat(8.0)), Rounding::same(1.0), Stroke::new(1.1, color));
+        }
+        MenuIcon::Switch => {
+            p.rect_stroke(Rect::from_center_size(center + Vec2::new(-2.0, -2.0), Vec2::new(9.0, 7.0)), Rounding::same(1.0), Stroke::new(1.1, color));
+            p.rect_stroke(Rect::from_center_size(center + Vec2::new(2.0, 2.0), Vec2::new(9.0, 7.0)), Rounding::same(1.0), Stroke::new(1.1, color));
+        }
+        MenuIcon::Search => {
+            p.circle_stroke(center + Vec2::new(-1.5, -1.5), 4.5, Stroke::new(1.3, color));
+            p.line_segment([center + Vec2::new(1.5, 1.5), center + Vec2::new(5.5, 5.5)], Stroke::new(1.3, color));
+        }
+        MenuIcon::Desktop => {
+            p.rect_stroke(Rect::from_center_size(center, Vec2::new(12.0, 9.0)), Rounding::same(1.5), Stroke::new(1.3, color));
+            p.line_segment([center + Vec2::new(-3.0, 5.5), center + Vec2::new(3.0, 5.5)], Stroke::new(1.3, color));
+        }
+        MenuIcon::Sun => {
+            p.circle_filled(center, 3.5, color);
+            for i in 0..4 {
+                let angle = i as f32 * std::f32::consts::FRAC_PI_2;
+                let dir = Vec2::angled(angle);
+                p.line_segment([center + dir * 5.0, center + dir * 7.0], Stroke::new(1.2, color));
+            }
+        }
+        MenuIcon::Moon => {
+            p.circle_filled(center, 4.5, color);
+            p.circle_filled(center + Vec2::new(2.0, -1.0), 3.8, pal().acrylic);
+        }
+        MenuIcon::AlignCenter => {
+            p.line_segment([center + Vec2::new(-5.0, -4.0), center + Vec2::new(5.0, -4.0)], Stroke::new(1.3, color));
+            p.line_segment([center + Vec2::new(-3.0, 0.0), center + Vec2::new(3.0, 0.0)], Stroke::new(1.3, color));
+            p.line_segment([center + Vec2::new(-5.0, 4.0), center + Vec2::new(5.0, 4.0)], Stroke::new(1.3, color));
+        }
+        MenuIcon::AlignLeft => {
+            p.line_segment([center + Vec2::new(-5.0, -4.0), center + Vec2::new(5.0, -4.0)], Stroke::new(1.3, color));
+            p.line_segment([center + Vec2::new(-5.0, 0.0), center + Vec2::new(1.0, 0.0)], Stroke::new(1.3, color));
+            p.line_segment([center + Vec2::new(-5.0, 4.0), center + Vec2::new(5.0, 4.0)], Stroke::new(1.3, color));
+        }
+        MenuIcon::Classic => {
+            p.rect_filled(Rect::from_center_size(center, Vec2::new(13.0, 10.0)), Rounding::same(2.0), color);
+        }
+        MenuIcon::Smooth => {
+            p.rect_filled(Rect::from_center_size(center, Vec2::new(13.0, 8.0)), Rounding::same(4.0), color);
+        }
+        MenuIcon::TaskManager => {
+            p.rect_stroke(Rect::from_center_size(center, Vec2::new(12.0, 10.0)), Rounding::same(1.5), Stroke::new(1.3, color));
+            p.line_segment([center + Vec2::new(-4.0, 1.0), center + Vec2::new(-1.0, -2.0)], Stroke::new(1.3, accent));
+            p.line_segment([center + Vec2::new(-1.0, -2.0), center + Vec2::new(1.0, 3.0)], Stroke::new(1.3, accent));
+            p.line_segment([center + Vec2::new(1.0, 3.0), center + Vec2::new(4.0, -2.0)], Stroke::new(1.3, accent));
+        }
+        MenuIcon::Folder => {
+            p.rect_filled(Rect::from_min_max(center + Vec2::new(-6.0, -3.0), center + Vec2::new(6.0, 5.0)), Rounding::same(1.5), color);
+            p.rect_filled(Rect::from_min_max(center + Vec2::new(-6.0, -6.0), center + Vec2::new(-1.0, -3.0)), Rounding::same(1.0), color);
+        }
+        MenuIcon::Bluetooth => {
+            p.line_segment([center + Vec2::new(0.0, -7.0), center + Vec2::new(0.0, 7.0)], Stroke::new(1.8, Color32::from_rgb(0x2E, 0x7C, 0xF6)));
+            p.line_segment([center + Vec2::new(0.0, -7.0), center + Vec2::new(5.0, -3.0)], Stroke::new(1.8, Color32::from_rgb(0x2E, 0x7C, 0xF6)));
+            p.line_segment([center + Vec2::new(5.0, -3.0), center + Vec2::new(0.0, 1.0)], Stroke::new(1.8, Color32::from_rgb(0x2E, 0x7C, 0xF6)));
+            p.line_segment([center + Vec2::new(0.0, 7.0), center + Vec2::new(5.0, 3.0)], Stroke::new(1.8, Color32::from_rgb(0x2E, 0x7C, 0xF6)));
+            p.line_segment([center + Vec2::new(5.0, 3.0), center + Vec2::new(0.0, -1.0)], Stroke::new(1.8, Color32::from_rgb(0x2E, 0x7C, 0xF6)));
+        }
+        MenuIcon::Volume => {
+            let speaker = vec![
+                center + Vec2::new(-7.0, -2.5),
+                center + Vec2::new(-3.5, -2.5),
+                center + Vec2::new(1.0, -6.0),
+                center + Vec2::new(1.0, 6.0),
+                center + Vec2::new(-3.5, 2.5),
+                center + Vec2::new(-7.0, 2.5),
+            ];
+            p.add(egui::Shape::convex_polygon(speaker, color, Stroke::NONE));
+            p.line_segment([center + Vec2::new(3.5, -3.0), center + Vec2::new(5.5, 0.0)], Stroke::new(1.6, color));
+            p.line_segment([center + Vec2::new(5.5, 0.0), center + Vec2::new(3.5, 3.0)], Stroke::new(1.6, color));
+            p.line_segment([center + Vec2::new(6.0, -4.5), center + Vec2::new(8.0, 0.0)], Stroke::new(1.6, color));
+            p.line_segment([center + Vec2::new(8.0, 0.0), center + Vec2::new(6.0, 4.5)], Stroke::new(1.6, color));
+        }
+        MenuIcon::VolumeMuted => {
+            let speaker = vec![
+                center + Vec2::new(-7.0, -2.5),
+                center + Vec2::new(-3.5, -2.5),
+                center + Vec2::new(1.0, -6.0),
+                center + Vec2::new(1.0, 6.0),
+                center + Vec2::new(-3.5, 2.5),
+                center + Vec2::new(-7.0, 2.5),
+            ];
+            p.add(egui::Shape::convex_polygon(speaker, color, Stroke::NONE));
+            p.line_segment([center + Vec2::new(3.5, -3.5), center + Vec2::new(8.0, 3.5)], Stroke::new(1.8, Color32::from_rgb(0xE5, 0x48, 0x4D)));
+            p.line_segment([center + Vec2::new(8.0, -3.5), center + Vec2::new(3.5, 3.5)], Stroke::new(1.8, Color32::from_rgb(0xE5, 0x48, 0x4D)));
+        }
     }
 }
 
@@ -394,6 +446,7 @@ struct TaskbarApp {
     desktops: Vec<DesktopApp>,
     desktop_scan: Instant,
     applied_light: bool,
+    applied_smooth: bool,
     drag_key: Option<String>,
     drag_from: usize,
     drag_dx: f32,
@@ -403,6 +456,7 @@ impl TaskbarApp {
     fn new(_cc: &eframe::CreationContext<'_>) -> Self {
         let prefs = system::load_prefs();
         let applied_light = prefs.taskbar_light();
+        let applied_smooth = prefs.smooth();
         let (clock, date) = system::clock_strings(&prefs);
         let battery = system::battery_info();
         Self {
@@ -428,6 +482,7 @@ impl TaskbarApp {
             desktops: apps::scan_desktop_apps(),
             desktop_scan: Instant::now(),
             applied_light,
+            applied_smooth,
             drag_key: None,
             drag_from: 0,
             drag_dx: 0.0,
@@ -534,10 +589,12 @@ impl TaskbarApp {
                 self.net_rx = None;
             }
         }
+        // 8s (was 20s) so the tray globe/Wi-Fi glyph and SSID label follow
+        // a connect/disconnect in the network panel promptly.
         if self.net_rx.is_none()
             && self
                 .net_last_scan
-                .map(|t| t.elapsed() > Duration::from_secs(20))
+                .map(|t| t.elapsed() > Duration::from_secs(8))
                 .unwrap_or(true)
         {
             self.net_last_scan = Some(Instant::now());
@@ -552,15 +609,25 @@ impl TaskbarApp {
         let center_y = bar.center().y;
 
         let bar_rect = if self.prefs.smooth() {
-            let r = bar.shrink2(Vec2::new(16.0, 7.0));
-            // soft shadow
-            let shadow_rect1 = r.translate(Vec2::new(0.0, 2.0));
-            let shadow_rect2 = r.translate(Vec2::new(0.0, 4.0));
-            p.rect_filled(shadow_rect1, Rounding::same(18.0), Color32::from_black_alpha(20));
-            p.rect_filled(shadow_rect2, Rounding::same(18.0), Color32::from_black_alpha(10));
-            p.rect_filled(r, Rounding::same(21.0), palette.panel_acrylic);
-            p.rect_stroke(r, Rounding::same(21.0), Stroke::new(1.0, palette.border));
-            r
+            let pill = Rect::from_min_max(
+                Pos2::new(bar.left() + 12.0, bar.top() + 6.0),
+                Pos2::new(bar.right() - 12.0, bar.bottom() - 6.0),
+            );
+            let radius = pill.height() * 0.5;
+            let s1 = Rect::from_min_max(pill.min + Vec2::new(-2.0, 2.0), pill.max + Vec2::new(2.0, 2.0));
+            let s2 = Rect::from_min_max(pill.min + Vec2::new(-1.0, 3.0), pill.max + Vec2::new(1.0, 3.0));
+            let s3 = Rect::from_min_max(pill.min + Vec2::new(0.0, 4.0), pill.max + Vec2::new(0.0, 4.0));
+            p.rect_filled(s1, Rounding::same(22.0), Color32::from_black_alpha(28));
+            p.rect_filled(s2, Rounding::same(22.0), Color32::from_black_alpha(18));
+            p.rect_filled(s3, Rounding::same(22.0), Color32::from_black_alpha(10));
+            p.rect_filled(pill, Rounding::same(radius), palette.panel_acrylic);
+            let hi_color = if palette.light { Color32::from_white_alpha(40) } else { Color32::from_white_alpha(18) };
+            p.line_segment(
+                [Pos2::new(pill.left() + radius, pill.top() + 1.5), Pos2::new(pill.right() - radius, pill.top() + 1.5)],
+                Stroke::new(1.0, hi_color),
+            );
+            p.rect_stroke(pill, Rounding::same(radius), Stroke::new(1.5, palette.border_strong));
+            pill
         } else {
             p.rect_filled(bar, Rounding::ZERO, palette.panel_acrylic);
             p.hline(bar.x_range(), bar.top(), Stroke::new(1.0, palette.border));
@@ -581,7 +648,7 @@ impl TaskbarApp {
         // Shrink icon slots when many apps are pinned/running so the group
         // never grows into the tray on the right.
         let fixed_w = 40.0 + if search_w > 0.0 { 6.0 + search_w + 12.0 } else { 10.0 };
-        let avail_w = (bar.width() - 360.0 - fixed_w).max(120.0);
+        let avail_w = (bar_rect.width() - 360.0 - fixed_w).max(120.0);
         let app_slot = if entries.is_empty() {
             42.0
         } else {
@@ -815,9 +882,9 @@ impl TaskbarApp {
         }
 
         // System tray on the right.
-        let mut right = bar_rect.right() - (if self.prefs.smooth() { 10.0 } else { 14.0 });
+        let mut right = bar_rect.right() - (if self.prefs.smooth() { 12.0 } else { 14.0 });
         let clock_rect = Rect::from_min_size(
-            Pos2::new(right - 92.0, bar.top() + 8.0),
+            Pos2::new(right - 92.0, if self.prefs.smooth() { bar_rect.top() + (bar_rect.height() - 40.0) * 0.5 } else { bar.top() + 8.0 }),
             Vec2::new(92.0, 40.0),
         );
         let clock_resp = ui.interact(clock_rect, egui::Id::new("tb-clock"), egui::Sense::click());
@@ -1010,9 +1077,12 @@ impl eframe::App for TaskbarApp {
             );
             self.prefs = system::load_prefs();
             let cur_light = self.prefs.taskbar_light();
-            if cur_light != self.applied_light {
+            let cur_smooth = self.prefs.smooth();
+            if cur_light != self.applied_light || cur_smooth != self.applied_smooth {
                 self.applied_light = cur_light;
-                theme::apply_mode(ctx, self.applied_light);
+                self.applied_smooth = cur_smooth;
+                if cur_smooth { theme::apply_palette(ctx, &theme::smooth_palette(cur_light)); } else { theme::apply_mode(ctx, cur_light); }
+                ctx.request_repaint();
             }
             let (clock, date) = system::clock_strings(&self.prefs);
             self.clock = clock;
@@ -1189,7 +1259,7 @@ impl eframe::App for StartApp {
                                     resp.context_menu(|ui| {
                                         let is_pinned = pinned.iter().any(|k| k == &key);
                                         let label = if is_pinned { "Unpin from taskbar" } else { "Pin to taskbar" };
-                                        if menu_row(ui, label, MenuIcon::Unpin, Some(is_pinned), None, accent) {
+                                        if menu_row(ui, label, if is_pinned { MenuIcon::Unpin } else { MenuIcon::Pin }, Some(is_pinned), None, accent) {
                                             pin_toggle = Some(key.clone());
                                             ui.close_menu();
                                         }
@@ -1278,7 +1348,7 @@ impl eframe::App for StartApp {
                                     resp.context_menu(|ui| {
                                         let is_pinned = pinned.iter().any(|k| k == &key);
                                         let label = if is_pinned { "Unpin from taskbar" } else { "Pin to taskbar" };
-                                        if menu_row(ui, label, MenuIcon::Unpin, Some(is_pinned), None, accent) {
+                                        if menu_row(ui, label, if is_pinned { MenuIcon::Unpin } else { MenuIcon::Pin }, Some(is_pinned), None, accent) {
                                             pin_toggle = Some(key.clone());
                                             ui.close_menu();
                                         }
@@ -1586,14 +1656,14 @@ impl eframe::App for QuickApp {
                 }
 
                 if let Some(bt) = self.bluetooth {
-                    if menu_row(ui, "Bluetooth", MenuIcon::None, None, Some(bt), accent) {
+                    if menu_row(ui, "Bluetooth", MenuIcon::Bluetooth, None, Some(bt), accent) {
                         toggle_bt = Some(!bt);
                     }
                 }
 
                 if let Some(muted) = self.muted {
                     let mute_label = if muted { "Unmute sound" } else { "Mute sound" };
-                    if menu_row(ui, mute_label, MenuIcon::None, None, Some(!muted), accent) {
+                    if menu_row(ui, mute_label, if muted { MenuIcon::VolumeMuted } else { MenuIcon::Volume }, None, Some(!muted), accent) {
                         toggle_mute = Some(!muted);
                     }
                 }
@@ -1924,18 +1994,25 @@ impl eframe::App for NetworkApp {
         let mut focus_password = self.net_focus_password;
         let scanning = self.net_rx.is_some();
 
-        let list_max_height = match selected.as_ref() {
-            None => 205.0,
+        // Reserve the selected-network footer (title, password, Show
+        // password, Connect/Cancel, message) plus fixed header/status/
+        // toggle/refresh rows, so Connect is never clipped below the
+        // popup bottom even when labwc shrinks the window on small
+        // displays. The list scrolls instead.
+        let footer_reserved = match selected.as_ref() {
+            None => 40.0,
             Some(sel) => {
                 if snapshot.connected_ssid.as_deref() == Some(&sel.ssid) || sel.is_open() {
-                    120.0
+                    130.0
                 } else if sel.is_enterprise() {
-                    62.0
+                    225.0
                 } else {
-                    92.0
+                    190.0
                 }
             }
         };
+        let list_max_height =
+            (ctx.screen_rect().height() - 215.0 - footer_reserved).clamp(48.0, 260.0);
 
         egui::CentralPanel::default()
             .frame(menu_popup_frame())
@@ -3516,7 +3593,7 @@ fn main() -> eframe::Result<()> {
         "--network" => run_window(
             "Network & Wi-Fi",
             "infinity-network",
-            [356.0, 438.0],
+            [356.0, 560.0],
             Some("network"),
             NetworkApp::new,
         ),

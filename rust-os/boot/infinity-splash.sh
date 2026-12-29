@@ -12,7 +12,7 @@ TTY_DEV="${INFINITY_SPLASH_TTY:-/dev/tty0}"
 LOG_FILE="${INFINITY_SPLASH_LOG:-/run/infinity-boot.log}"
 PID_FILE="${INFINITY_SPLASH_PIDFILE:-/run/infinity-splash.pid}"
 READY_FILE="${PID_FILE}.ready"
-FRAME_DELAY="${INFINITY_SPLASH_FRAME_DELAY:-0.1}"
+FRAME_DELAY="${INFINITY_SPLASH_FRAME_DELAY:-0.08}"
 MAX_FRAMES="${INFINITY_SPLASH_MAX_FRAMES:-0}"
 
 log_msg() {
@@ -173,8 +173,14 @@ cleanup() {
     if [ -n "$saved_stty" ] && command -v stty >/dev/null 2>&1; then
         stty "$saved_stty" < "$TTY_DEV" 2>/dev/null
     fi
-    # Reset styles, show cursor, clear screen
-    printf '%s' "${ESC}[0m${ESC}[?25h${ESC}[2J${ESC}[H" >&3 2>/dev/null
+    # Reset styles, paint black screen, show cursor
+    out "${ESC}[0m${ESC}[40m${ESC}[2J${ESC}[H${ESC}[?25h"
+    local r=1
+    while [ $r -le "${rows:-24}" ]; do
+        out "${ESC}[${r};1H${ESC}[0m${ESC}[40m${ESC}[K"
+        r=$((r + 1))
+    done
+    out "${ESC}[1;1H"
     if [ -f "$PID_FILE" ]; then
         pid=$(cat "$PID_FILE" 2>/dev/null)
         case "$pid" in
@@ -344,19 +350,33 @@ else
     [ "$hint_col" -lt 1 ] && hint_col=1
 fi
 
-draw_full_splash() {
-    out "${ESC}[40m${ESC}[2J${ESC}[?25l"
+paint_black_screen() {
+    out "${ESC}[0m${ESC}[40m${ESC}[?25l${ESC}[2J${ESC}[H"
+    local r=1
+    while [ $r -le "$rows" ]; do
+        out "${ESC}[${r};1H${ESC}[0m${ESC}[40m${ESC}[K"
+        r=$((r + 1))
+    done
+}
+
+redraw_splash_elements() {
+    out "${ESC}[0m${ESC}[40m${ESC}[?25l"
     if [ "$COMPACT" -eq 0 ]; then
         local r=1 rpos line
         while [ $r -le 11 ]; do
             rpos=$((top_row + r - 1))
             eval "line=\"\$ART_$r\""
-            out "${ESC}[${rpos};${left_col}H${ESC}[34m${line}"
+            out "${ESC}[${rpos};${left_col}H${ESC}[0m${ESC}[40m${ESC}[1;36m${line}"
             r=$((r + 1))
         done
     fi
-    out "${ESC}[${title_row};${title_col}H${ESC}[1;97mI n f i n i t y   O S"
-    out "${ESC}[${hint_row};${hint_col}H${ESC}[2;37mPress Esc to show boot messages${ESC}[0m${ESC}[40m"
+    out "${ESC}[${title_row};${title_col}H${ESC}[0m${ESC}[40m${ESC}[1;97mI n f i n i t y   O S"
+    out "${ESC}[${hint_row};${hint_col}H${ESC}[0m${ESC}[40m${ESC}[37mPress Esc to show boot messages${ESC}[0m${ESC}[40m"
+}
+
+draw_full_splash() {
+    paint_black_screen
+    redraw_splash_elements
     # Write ready file after first draw
     if [ "$READY_FILE_WRITTEN" -eq 0 ]; then
         READY_FILE_WRITTEN=1
@@ -366,7 +386,7 @@ draw_full_splash() {
 }
 
 draw_text_view() {
-    out "${ESC}[40m${ESC}[2J${ESC}[1;1H${ESC}[2mInfinity OS - boot messages (Esc to return to splash)${ESC}[0m${ESC}[40m"
+    out "${ESC}[0m${ESC}[40m${ESC}[2J${ESC}[1;1H${ESC}[1;37mInfinity OS - boot messages (Esc to return to splash)${ESC}[0m${ESC}[40m"
     local text_rows=$((rows - 2))
     [ "$text_rows" -lt 1 ] && text_rows=1
 
@@ -392,7 +412,7 @@ draw_text_view() {
         if [ $line_num -le $((rows)) ]; then
             # Trim line to term width
             local trimmed=$(printf '%.*s' "$cols" "$line")
-            out "${ESC}[${line_num};1H${ESC}[K${trimmed}"
+            out "${ESC}[${line_num};1H${ESC}[0m${ESC}[40m${ESC}[K${trimmed}"
             line_num=$((line_num + 1))
         fi
     done
@@ -472,9 +492,22 @@ while true; do
     fi
 
     # Input Polling & Pacing
+    # Non-blocking poll: dd runs in background and is killed after one frame
+    # delay, so a termios reset by another process can never freeze the
+    # animation (or defer SIGTERM) inside a blocking dd read.
     char=""
     if [ "$can_poll" -eq 1 ]; then
-        char=$(dd if="$TTY_DEV" bs=1 count=1 2>/dev/null)
+        stty -echo -icanon min 0 time 1 < "$TTY_DEV" 2>/dev/null
+        rm -f "${PID_FILE}.key" 2>/dev/null
+        dd if="$TTY_DEV" bs=1 count=1 of="${PID_FILE}.key" 2>/dev/null &
+        dd_pid=$!
+        sleep "$FRAME_DELAY" 2>/dev/null || sleep 1
+        kill "$dd_pid" 2>/dev/null
+        wait "$dd_pid" 2>/dev/null
+        if [ -f "${PID_FILE}.key" ]; then
+            char=$(cat "${PID_FILE}.key" 2>/dev/null)
+            rm -f "${PID_FILE}.key" 2>/dev/null
+        fi
     else
         sleep "$FRAME_DELAY" 2>/dev/null || sleep 1
     fi
@@ -487,7 +520,11 @@ while true; do
                     esc_cooldown=3
                     if [ "$can_poll" -eq 1 ]; then
                         stty min 0 time 0 < "$TTY_DEV" 2>/dev/null
-                        dd if="$TTY_DEV" bs=128 count=1 >/dev/null 2>&1
+                        dd if="$TTY_DEV" bs=128 count=1 >/dev/null 2>&1 &
+                        dd_pid=$!
+                        sleep 0.05 2>/dev/null || sleep 1
+                        kill "$dd_pid" 2>/dev/null
+                        wait "$dd_pid" 2>/dev/null
                         stty min 0 time 1 < "$TTY_DEV" 2>/dev/null
                     fi
                     if [ "$VIEW_MODE" = "splash" ]; then
@@ -508,20 +545,20 @@ while true; do
     fi
 
     if [ "$VIEW_MODE" = "splash" ]; then
-        # Periodically recover screen from stray kernel messages
+        # Periodically recover screen from stray kernel messages without full clear
         if [ $((frame_count % 25)) -eq 0 ]; then
-            draw_full_splash
+            redraw_splash_elements
         fi
 
         # Ring animation: bright head + fading trail
         ring_idx=$(( (ring_idx % RING_LEN) + 1 ))
-        # Clear previous ring positions (dim)
+        # Clear previous ring positions (normal blue dots)
         i=1
         while [ $i -le $RING_LEN ]; do
             if [ $i -ne $ring_idx ]; then
                 eval "x=\$RING_X_$i"
                 eval "y=\$RING_Y_$i"
-                out "${ESC}[$((ring_row + y));$((ring_col + x))H${ESC}[2;34m."
+                out "${ESC}[$((ring_row + y));$((ring_col + x))H${ESC}[0m${ESC}[40m${ESC}[34m."
             fi
             i=$((i + 1))
         done
@@ -535,12 +572,12 @@ while true; do
                 2) sgr="36" char="o" ;;
                 3) sgr="34" char="." ;;
             esac
-            out "${ESC}[$((ring_row + y));$((ring_col + x))H${ESC}[${sgr}m${char}"
+            out "${ESC}[$((ring_row + y));$((ring_col + x))H${ESC}[0m${ESC}[40m${ESC}[${sgr}m${char}"
         done
         # Draw head (bright)
         eval "x=\$RING_X_$ring_idx"
         eval "y=\$RING_Y_$ring_idx"
-        out "${ESC}[$((ring_row + y));$((ring_col + x))H${ESC}[1;97m*"
+        out "${ESC}[$((ring_row + y));$((ring_col + x))H${ESC}[0m${ESC}[40m${ESC}[1;97m@"
     else
         # Text view mode: refresh timer
         refresh_timer=$((refresh_timer + 1))

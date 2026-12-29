@@ -463,6 +463,10 @@ if [ "$USER_VAL" != "live" ]; then
   fi
 fi
 # Groups: desktop session (DRM/input via seatd group video), audio, sudo.
+# plugdev grants the permanent udisks2 mount-class polkit rule.
+if ! grep -q '^plugdev:' "$TARGET/etc/group"; then
+  chroot "$TARGET" groupadd plugdev >>"$LOG" 2>&1 || log "groupadd plugdev failed"
+fi
 group_list=""
 for grp in video input audio render netdev plugdev sudo; do
   if grep -q "^${grp}:" "$TARGET/etc/group"; then
@@ -513,8 +517,32 @@ fi
 
 # Live-only relaxations must not persist on the installed system: the
 # passwordless polkit rule and NetworkManager auth-polkit=false were for
-# the single-user live session with no polkit agent.
+# the single-user live session with no polkit agent. The udisks2
+# mount-class rule (50-...) is permanent: the installed user is in
+# plugdev, so internal/USB disks mount without a password; write it if
+# an older live image did not ship it.
 rm -f "$TARGET/etc/polkit-1/rules.d/49-infinity-live.rules"
+mkdir -p "$TARGET/etc/polkit-1/rules.d"
+if [ ! -f "$TARGET/etc/polkit-1/rules.d/50-infinity-udisks-mount.rules" ]; then
+  cat > "$TARGET/etc/polkit-1/rules.d/50-infinity-udisks-mount.rules" <<'MOUNTEOF'
+polkit.addRule(function(action, subject) {
+    // Mount-class only (exact ids): mount/unmount/eject/unlock/loop-setup.
+    // Format/erase/partition/modify/resize stay admin-authenticated.
+    if ((subject.user == "live" || subject.isInGroup("plugdev") ||
+         subject.isInGroup("sudo")) &&
+        (action.id == "org.freedesktop.udisks2.filesystem-mount" ||
+         action.id == "org.freedesktop.udisks2.filesystem-mount-system" ||
+         action.id == "org.freedesktop.udisks2.filesystem-unmount-others" ||
+         action.id == "org.freedesktop.udisks2.encrypted-unlock" ||
+         action.id == "org.freedesktop.udisks2.encrypted-unlock-system" ||
+         action.id == "org.freedesktop.udisks2.eject-media" ||
+         action.id == "org.freedesktop.udisks2.power-off-drive" ||
+         action.id == "org.freedesktop.udisks2.loop-setup")) {
+        return polkit.Result.YES;
+    }
+});
+MOUNTEOF
+fi
 for nm_conf in "$TARGET/etc/NetworkManager/NetworkManager.conf" \
                "$TARGET/etc/NetworkManager/conf.d/90-infinity.conf"; do
   if [ -f "$nm_conf" ]; then
@@ -568,19 +596,23 @@ if [ -f "$grub_file" ] && grep -q '^GRUB_CMDLINE_LINUX_DEFAULT=' "$grub_file" 2>
       log "warning: unsafe characters in GRUB_CMDLINE_LINUX_DEFAULT; skipping cmdline update"
       ;;
     *)
+      val=$(echo "$val" | sed 's/loglevel=4/loglevel=3/g')
       case " $val " in *" quiet "*) ;; *) val="${val:+$val }quiet" ;; esac
       case " $val " in *" splash "*) ;; *) val="${val:+$val }splash" ;; esac
-      case " $val " in *" loglevel=4 "*) ;; *) val="${val:+$val }loglevel=4" ;; esac
+      case " $val " in *" loglevel=3 "*) ;; *) val="${val:+$val }loglevel=3" ;; esac
+      case " $val " in *" udev.log_priority=3 "*) ;; *) val="${val:+$val }udev.log_priority=3" ;; esac
+      case " $val " in *" rd.udev.log_priority=3 "*) ;; *) val="${val:+$val }rd.udev.log_priority=3" ;; esac
+      case " $val " in *" vt.global_cursor_default=0 "*) ;; *) val="${val:+$val }vt.global_cursor_default=0" ;; esac
       case " $val " in *" consoleblank=0 "*) ;; *) val="${val:+$val }consoleblank=0" ;; esac
       val=$(echo "$val" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
       sed -i "s|^GRUB_CMDLINE_LINUX_DEFAULT=.*|GRUB_CMDLINE_LINUX_DEFAULT=\"$val\"|" "$grub_file" 2>/dev/null || true
       ;;
   esac
 elif [ -f "$grub_file" ]; then
-  echo 'GRUB_CMDLINE_LINUX_DEFAULT="quiet splash loglevel=4 consoleblank=0"' >> "$grub_file" 2>/dev/null || true
+  echo 'GRUB_CMDLINE_LINUX_DEFAULT="quiet splash loglevel=3 udev.log_priority=3 rd.udev.log_priority=3 vt.global_cursor_default=0 consoleblank=0"' >> "$grub_file" 2>/dev/null || true
 else
   mkdir -p "$TARGET/etc/default" 2>/dev/null || true
-  echo 'GRUB_CMDLINE_LINUX_DEFAULT="quiet splash loglevel=4 consoleblank=0"' > "$grub_file" 2>/dev/null || true
+  echo 'GRUB_CMDLINE_LINUX_DEFAULT="quiet splash loglevel=3 udev.log_priority=3 rd.udev.log_priority=3 vt.global_cursor_default=0 consoleblank=0"' > "$grub_file" 2>/dev/null || true
 fi
 
 if ! chroot "$TARGET" sh -c 'command -v update-initramfs >/dev/null 2>&1'; then
