@@ -10,13 +10,16 @@ export PATH
 # 75 another installer running
 # 76 live-ro missing
 # 77 calamares missing
-# 78 calamares failed to start (<10s)
+# 78 calamares failed to start (<10s or crash SIGSEGV/SIGABRT)
 # other: calamares exit code (user cancel or install error)
 
 STARTED_AS_ROOT=0
 ROOT_STAGE=0
 
 fallback_to_tui() {
+    # Close lock fd 9 if open (harmless if not open)
+    exec 9>&-
+
     # Called from user stage or from root stage when STARTED_AS_ROOT=1
     # Prints a message to stderr, then falls back to the text installer.
     printf '%s\n' "Calamares not available or failed to start; falling back to the text installer." >&2
@@ -76,34 +79,159 @@ root_stage() {
         exit 75
     fi
 
-    # Environment for Calamares
-    export HOME=/root
-    unset DBUS_SESSION_BUS_ADDRESS
-    export QT_QPA_PLATFORM='wayland;xcb'
-    if [ -z "${WAYLAND_DISPLAY:-}" ]; then
-        printf '%s\n' "Warning: WAYLAND_DISPLAY not set; Calamares will try XWayland/xcb." >&2
+    # --- Environment discovery and validation ---
+    wayland_socket_found=0
+
+    # 1. XDG_RUNTIME_DIR and WAYLAND_DISPLAY
+    # If WAYLAND_DISPLAY was passed but socket doesn't exist, clear and rescan
+    if [ -n "${WAYLAND_DISPLAY:-}" ]; then
+        # Resolve relative WAYLAND_DISPLAY against XDG_RUNTIME_DIR before testing
+        case "$WAYLAND_DISPLAY" in
+            /*) ;;
+            *)  if [ -n "${XDG_RUNTIME_DIR:-}" ]; then
+                    WAYLAND_DISPLAY="$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY"
+                    export WAYLAND_DISPLAY
+                fi ;;
+        esac
+        if [ ! -S "$WAYLAND_DISPLAY" ]; then
+            WAYLAND_DISPLAY=
+            unset WAYLAND_DISPLAY
+        fi
     fi
+
+    # If still no WAYLAND_DISPLAY, scan for a socket
+    if [ -z "${WAYLAND_DISPLAY:-}" ]; then
+        # First, if XDG_RUNTIME_DIR is set and is a directory, look there
+        if [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -d "$XDG_RUNTIME_DIR" ]; then
+            for sock in "$XDG_RUNTIME_DIR"/wayland-*; do
+                if [ -S "$sock" ]; then
+                    WAYLAND_DISPLAY="$sock"
+                    export WAYLAND_DISPLAY
+                    wayland_socket_found=1
+                    break
+                fi
+            done
+        fi
+        # If not found, scan all user runtime dirs
+        if [ -z "${WAYLAND_DISPLAY:-}" ]; then
+            for sock in /run/user/*/wayland-*; do
+                if [ -S "$sock" ]; then
+                    WAYLAND_DISPLAY="$sock"
+                    XDG_RUNTIME_DIR=$(dirname "$sock")
+                    export WAYLAND_DISPLAY XDG_RUNTIME_DIR
+                    wayland_socket_found=1
+                    break
+                fi
+            done
+        fi
+    else
+        # WAYLAND_DISPLAY was set and socket exists
+        if [ -S "$WAYLAND_DISPLAY" ]; then
+            wayland_socket_found=1
+            # Ensure XDG_RUNTIME_DIR is set to the socket's directory if not already
+            if [ -z "${XDG_RUNTIME_DIR:-}" ]; then
+                XDG_RUNTIME_DIR=$(dirname "$WAYLAND_DISPLAY")
+                export XDG_RUNTIME_DIR
+            fi
+        fi
+    fi
+
+    if [ "$wayland_socket_found" -eq 0 ]; then
+        printf '%s\n' "Warning: no Wayland socket found; Calamares will not use Wayland." >&2
+        WAYLAND_DISPLAY=
+        unset WAYLAND_DISPLAY
+    fi
+
+    # 2. XAUTHORITY
+    if [ -z "${XAUTHORITY:-}" ] || [ ! -r "$XAUTHORITY" ]; then
+        XAUTHORITY=
+        if [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -d "$XDG_RUNTIME_DIR" ]; then
+            for f in "$XDG_RUNTIME_DIR"/xauth_*; do
+                if [ -f "$f" ] && [ -r "$f" ]; then
+                    XAUTHORITY="$f"
+                    break
+                fi
+            done
+        fi
+        if [ -z "$XAUTHORITY" ] && [ -f /root/.Xauthority ] && [ -r /root/.Xauthority ]; then
+            XAUTHORITY=/root/.Xauthority
+        fi
+        if [ -n "$XAUTHORITY" ]; then
+            export XAUTHORITY
+        else
+            unset XAUTHORITY
+        fi
+    fi
+
+    # 3. DBUS_SESSION_BUS_ADDRESS
+    if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
+        if [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -S "$XDG_RUNTIME_DIR/bus" ]; then
+            DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+            export DBUS_SESSION_BUS_ADDRESS
+        else
+            unset DBUS_SESSION_BUS_ADDRESS
+        fi
+    fi
+
+    # 4. HOME and QT_QPA_PLATFORM
+    export HOME=/root
+    if [ "$wayland_socket_found" -eq 1 ]; then
+        export QT_QPA_PLATFORM=wayland
+    elif [ -n "${DISPLAY:-}" ] && [ -n "${XAUTHORITY:-}" ] && [ -r "$XAUTHORITY" ]; then
+        export QT_QPA_PLATFORM=xcb
+    else
+        export QT_QPA_PLATFORM=wayland
+    fi
+
+    # --- Logging setup ---
+    log_file=/tmp/infinity-calamares.log
+    # If log_file is a symlink, remove it first (root must not follow a user-planted symlink)
+    if [ -L "$log_file" ]; then
+        rm -f "$log_file"
+    fi
+    # Append header line
+    printf '=== %s ===\n' "$(date)" >> "$log_file"
+    chmod 644 "$log_file" 2>/dev/null || true
+    # Debug line to stderr and log
+    printf 'DEBUG: QT_QPA_PLATFORM=%s WAYLAND_DISPLAY=%s XDG_RUNTIME_DIR=%s XAUTHORITY=%s\n' \
+        "$QT_QPA_PLATFORM" "${WAYLAND_DISPLAY:-none}" "${XDG_RUNTIME_DIR:-none}" "${XAUTHORITY:-none}" >&2
+    printf 'DEBUG: QT_QPA_PLATFORM=%s WAYLAND_DISPLAY=%s XDG_RUNTIME_DIR=%s XAUTHORITY=%s\n' \
+        "$QT_QPA_PLATFORM" "${WAYLAND_DISPLAY:-none}" "${XDG_RUNTIME_DIR:-none}" "${XAUTHORITY:-none}" >> "$log_file"
+    printf 'Calamares log: %s\n' "$log_file" >&2
 
     # Run Calamares, forward any extra args
     start_ts=$(date +%s)
-    calamares "$@"
+    calamares "$@" >>"$log_file" 2>&1
     cal_status=$?
     end_ts=$(date +%s)
     elapsed=$((end_ts - start_ts))
 
-    if [ $cal_status -ne 0 ]; then
-        if [ $elapsed -lt 10 ]; then
-            printf '%s\n' "Calamares exited with status $cal_status after ${elapsed}s (failed to start)." >&2
+    # Crash codes: 139 (SIGSEGV), 134 (SIGABRT) -> treat as failed to start
+    case "$cal_status" in
+        134|139)
+            printf '%s\n' "Calamares crashed with signal $((cal_status - 128)) (exit $cal_status); treating as failed to start." >&2
             if [ "$STARTED_AS_ROOT" -eq 1 ]; then
                 fallback_to_tui
             else
                 exit 78
             fi
-        else
-            exit $cal_status
-        fi
-    fi
-    exit 0
+            ;;
+        0)
+            exit 0
+            ;;
+        *)
+            if [ "$elapsed" -lt 10 ]; then
+                printf '%s\n' "Calamares exited with status $cal_status after ${elapsed}s (failed to start)." >&2
+                if [ "$STARTED_AS_ROOT" -eq 1 ]; then
+                    fallback_to_tui
+                else
+                    exit 78
+                fi
+            else
+                exit "$cal_status"
+            fi
+            ;;
+    esac
 }
 
 # Parse arguments
@@ -134,11 +262,93 @@ if ! command -v calamares >/dev/null 2>&1; then
     fallback_to_tui
 fi
 
-# Re-exec as root preserving environment
-sudo -E /bin/sh "$0" --infinity-root-stage "$@"
+# Discover environment variables to pass explicitly via sudo env
+# XDG_RUNTIME_DIR
+if [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -d "$XDG_RUNTIME_DIR" ]; then
+    xdg_runtime_dir="$XDG_RUNTIME_DIR"
+elif [ -d "/run/user/$(id -u)" ]; then
+    xdg_runtime_dir="/run/user/$(id -u)"
+else
+    xdg_runtime_dir=
+fi
+
+# WAYLAND_DISPLAY
+wayland_display=
+if [ -n "${WAYLAND_DISPLAY:-}" ]; then
+    case "$WAYLAND_DISPLAY" in
+        /*) wayland_display="$WAYLAND_DISPLAY" ;;
+        *)  if [ -n "$xdg_runtime_dir" ]; then wayland_display="$xdg_runtime_dir/$WAYLAND_DISPLAY"; fi ;;
+    esac
+fi
+if [ -z "$wayland_display" ] && [ -n "$xdg_runtime_dir" ]; then
+    for sock in "$xdg_runtime_dir"/wayland-*; do
+        if [ -S "$sock" ]; then
+            wayland_display="$sock"
+            break
+        fi
+    done
+fi
+if [ -n "$wayland_display" ] && [ ! -S "$wayland_display" ]; then
+    wayland_display=
+fi
+
+# XAUTHORITY
+xauthority=
+if [ -n "${XAUTHORITY:-}" ] && [ -r "$XAUTHORITY" ]; then
+    # Resolve relative path against $PWD
+    case "$XAUTHORITY" in
+        /*) xauthority="$XAUTHORITY" ;;
+        *)  xauthority="$PWD/$XAUTHORITY" ;;
+    esac
+elif [ -n "$xdg_runtime_dir" ]; then
+    for f in "$xdg_runtime_dir"/xauth_*; do
+        if [ -f "$f" ] && [ -r "$f" ]; then
+            xauthority="$f"
+            break
+        fi
+    done
+fi
+if [ -z "$xauthority" ] && [ -f "${HOME:-}/.Xauthority" ] && [ -r "${HOME:-}/.Xauthority" ]; then
+    xauthority="${HOME:-}/.Xauthority"
+fi
+
+# DISPLAY
+display=${DISPLAY:-}
+
+# DBUS_SESSION_BUS_ADDRESS
+dbus_address=
+if [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
+    dbus_address="$DBUS_SESSION_BUS_ADDRESS"
+elif [ -n "$xdg_runtime_dir" ] && [ -S "$xdg_runtime_dir/bus" ]; then
+    dbus_address="unix:path=$xdg_runtime_dir/bus"
+fi
+
+# Build sudo command with explicit environment assignments
+# Use set -- to prepend assignments safely
+set -- /bin/sh "$0" --infinity-root-stage "$@"
+
+# Prepend each non-empty VAR=value
+if [ -n "$dbus_address" ]; then
+    set -- "DBUS_SESSION_BUS_ADDRESS=$dbus_address" "$@"
+fi
+if [ -n "$display" ]; then
+    set -- "DISPLAY=$display" "$@"
+fi
+if [ -n "$xauthority" ]; then
+    set -- "XAUTHORITY=$xauthority" "$@"
+fi
+if [ -n "$wayland_display" ]; then
+    set -- "WAYLAND_DISPLAY=$wayland_display" "$@"
+fi
+if [ -n "$xdg_runtime_dir" ]; then
+    set -- "XDG_RUNTIME_DIR=$xdg_runtime_dir" "$@"
+fi
+
+# Run sudo env with the built argument list
+sudo env "$@"
 root_status=$?
 
-case $root_status in
+case "$root_status" in
     0)
         exit 0
         ;;
@@ -158,8 +368,12 @@ case $root_status in
         # Calamares failed to start
         fallback_to_tui
         ;;
+    134|139)
+        # Defence in depth: crash codes from root stage (should be converted to 78)
+        fallback_to_tui
+        ;;
     *)
         printf '%s\n' "Calamares exited with status $root_status; no fallback attempted." >&2
-        exit $root_status
+        exit "$root_status"
         ;;
 esac

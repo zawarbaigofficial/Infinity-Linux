@@ -115,6 +115,15 @@ Rules:
 
 ## Work log
 
+### 2026-12-30 — Calamares display fix round: package/plugin asserts
+- **Agent:** InfinityLinuxManager subagent (code by free Gemini gemini-3.5-flash-lite, 3207 tokens; reviewed/applied/tested by subagent, not pushed; launcher display-env fix owned by a parallel agent)
+- **Commit:** pending
+- **Changed:** QEMU debug of the installer ISO: Calamares modules loaded (8 view steps, partition scan found /dev/vda) but no window appeared — `Cannot open display ":0"` after sudo lost the Wayland runtime env, Qt fell back to xcb/XWayland auth, then segfault; that launcher fix is the parallel agent's `infinity-install-gui.sh` change, not this entry. This slice hardens the build so the pieces Calamares needs cannot silently be missing: core packages now explicitly include smartmontools (smartctl; already a calamares Depends), libqt6svg6 (Qt SVG icon engine; not a calamares Depends), qml6-module-qtquick + qml6-module-qtquick-window (slideshow/QML; calamares-data Depends), xkb-data (package instead of host-copy fallback), console-setup (ckbcomp keyboard preview), btrfs-progs (calamares Recommends, skipped by --no-install-recommends). Rootfs cache marker bumped packages-ready-v2 -> v3 so a cached rootfs cannot skip the new packages, and `install_calamares_config()` now fail-closed asserts smartctl/ckbcomp/mkfs.btrfs, the Qt Wayland platform plugin, Qt SVG support, the QtQuick QML module and xkb rules. Reviewed, no change: `modules-search: [local]` (modules demonstrably loaded), branding slideshow QML (`import QtQuick 2.0` + `calamares.slideshow 1.0`, slideshowAPI 2, exec-only), and the `org.freedesktop.locale1` warning (non-fatal; no systemd-localed by design, locale/keyboard fall back to xkb-data + /etc/default/keyboard).
+- **Files:** `build-live-iso.sh`, `WORKING.md` (parallel agent: `rust-os/desktop/infinity-install-gui.sh`)
+- **Checked:** `bash -n build-live-iso.sh`, `sh -n rust-os/desktop/infinity-session.sh`, YAML parse of settings.conf + 18 module confs + branding.desc (21 files), assert-block simulation against a fake rootfs (present + missing cases)
+- **Not checked:** ISO build, CI, QEMU Calamares window/install retest, real hardware, LUKS UI
+- **Next:** integrate the parallel launcher display fix, push, CI, download ISO, QEMU install test (Calamares window must appear), then hardware
+
 ### 2026-12-30 — Calamares GUI installer + Ubuntu Base 26.04.1 pinned bootstrap
 - **Agent:** InfinityLinuxManager (code by free API-key agents; reviewed/integrated/tested by InfinityLinuxManager)
 - **Commit:** pending

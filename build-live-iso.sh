@@ -229,7 +229,7 @@ EOF
 # NetworkManager + wpa_supplicant, D-Bus policies, sudo, ufw firewall, grim
 # screenshots, XWayland (Wine), timezone data and apt package lists.
 install_rootfs_packages() {
-  if [ "${SKIP_ROOTFS:-0}" = "1" ] && [ -f "${ROOTFS}/etc/infinity/packages-ready-v2" ]; then
+  if [ "${SKIP_ROOTFS:-0}" = "1" ] && [ -f "${ROOTFS}/etc/infinity/packages-ready-v3" ]; then
     log "reusing installed rootfs packages"
     return
   fi
@@ -276,13 +276,25 @@ install_rootfs_packages() {
   # Calamares GUI installer + disk/boot tools are core: a broken installer
   # must fail the build, not ship. Do NOT add calamares-settings-ubuntu-common
   # (pulls kdialog/automirror/systemd assumptions Infinity OS does not have).
+  # Explicit Calamares runtime pieces (apt is --no-install-recommends, so
+  # Recommends are skipped): smartmontools (smartctl disk probe; already a
+  # calamares Depends, kept explicit), libqt6svg6 (Qt SVG icon engine for
+  # theme icons; not a calamares Depends), qml6-module-qtquick{,-window}
+  # (slideshow/QML UI; calamares-data Depends, kept explicit), xkb-data
+  # (real package instead of host-copy fallback), console-setup (ckbcomp
+  # keyboard preview picture), btrfs-progs (calamares Recommends, skipped
+  # above, so manual btrfs installs would lack mkfs.btrfs). The
+  # org.freedesktop.locale1 warning is non-fatal: no systemd-localed by
+  # design, locale/keyboard fall back to xkb-data + /etc/default/keyboard.
   for pkg in libgl1-mesa-dri libegl1 libgles2 libgbm1 \
     mesa-vulkan-drivers mesa-va-drivers \
     labwc cage seatd udisks2 ntfs-3g exfatprogs \
     gvfs gvfs-backends \
     libglib2.0-bin gsettings-desktop-schemas dconf-service \
     libgtk-4-1 libadwaita-1-0 polkitd calamares qt6-wayland \
-    squashfs-tools e2fsprogs locales; do
+    squashfs-tools e2fsprogs locales smartmontools libqt6svg6 \
+    qml6-module-qtquick qml6-module-qtquick-window xkb-data \
+    console-setup btrfs-progs; do
     chroot "${ROOTFS}" env DEBIAN_FRONTEND=noninteractive \
       apt-get install -y --no-install-recommends "${pkg}" >/dev/null 2>&1 ||
       die "core package ${pkg} failed to install in ${DISTRO_SUITE}"
@@ -322,8 +334,9 @@ install_rootfs_packages() {
   chroot "${ROOTFS}" env DEBIAN_FRONTEND=noninteractive apt-get update -qq || true
   chroot "${ROOTFS}" apt-get clean || true
   rm -f "${ROOTFS}/usr/sbin/policy-rc.d" || true
-  rm -f "${ROOTFS}/etc/infinity/packages-ready" || true
-  touch "${ROOTFS}/etc/infinity/packages-ready-v2"
+  rm -f "${ROOTFS}/etc/infinity/packages-ready" \
+    "${ROOTFS}/etc/infinity/packages-ready-v2" || true
+  touch "${ROOTFS}/etc/infinity/packages-ready-v3"
   log "Ubuntu runtime packages installed (apt, NetworkManager, ufw, grim, XWayland)"
 }
 
@@ -1623,6 +1636,31 @@ install_calamares_config() {
   [ -f "${src}/settings.conf" ] || die "Calamares config missing: ${src}/settings.conf"
   [ -x "${ROOTFS}/usr/bin/calamares" ] ||
     die "calamares missing from rootfs (cached rootfs predates it? rerun with SKIP_ROOTFS=0)"
+  # Fail closed on the Calamares runtime pieces a cached rootfs could lack:
+  # shipping without them means a blank/crashing installer on the ISO.
+  local cal_bin cal_found cal_plugin
+  for cal_bin in smartctl ckbcomp mkfs.btrfs; do
+    [ -x "${ROOTFS}/usr/bin/${cal_bin}" ] || [ -x "${ROOTFS}/usr/sbin/${cal_bin}" ] ||
+      die "${cal_bin} missing from rootfs (cached rootfs predates it? rerun with SKIP_ROOTFS=0)"
+  done
+  cal_found=0
+  for cal_plugin in "${ROOTFS}"/usr/lib/x86_64-linux-gnu/qt6/plugins/platforms/libqwayland*.so; do
+    [ -e "${cal_plugin}" ] && cal_found=1 && break
+  done
+  [ "${cal_found}" = 1 ] ||
+    die "Qt Wayland platform plugin (qt6-wayland) missing from rootfs (rerun with SKIP_ROOTFS=0)"
+  cal_found=0
+  for cal_plugin in "${ROOTFS}"/usr/lib/x86_64-linux-gnu/qt6/plugins/iconengines/libqsvgicon*.so; do
+    [ -e "${cal_plugin}" ] && cal_found=1 && break
+  done
+  if [ "${cal_found}" != 1 ] &&
+     [ ! -e "${ROOTFS}/usr/lib/x86_64-linux-gnu/libQt6Svg.so.6" ]; then
+    die "Qt SVG support (libqt6svg6) missing from rootfs (rerun with SKIP_ROOTFS=0)"
+  fi
+  [ -d "${ROOTFS}/usr/lib/x86_64-linux-gnu/qt6/qml/QtQuick" ] ||
+    die "QtQuick QML module (qml6-module-qtquick) missing from rootfs (rerun with SKIP_ROOTFS=0)"
+  [ -d "${ROOTFS}/usr/share/X11/xkb/rules" ] ||
+    die "xkb rules (xkb-data) missing from rootfs (rerun with SKIP_ROOTFS=0)"
   rm -rf "${dest}"
   mkdir -p "${dest}"
   cp -a "${src}/." "${dest}/"
