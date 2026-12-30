@@ -159,19 +159,38 @@ bootstrap_rootfs() {
   printf 'Infinitylinux\n' > "${ROOTFS}/etc/hostname"
   printf '127.0.0.1 localhost\n127.0.1.1 Infinitylinux\n::1 localhost ip6-localhost ip6-loopback\n' > "${ROOTFS}/etc/hosts"
 
+  seed_ca_certificates || true
   write_apt_sources
+}
+
+# Ubuntu Base ships no CA bundle, so the first https apt-get update fails
+# cert verification before ca-certificates can install. Seed the host
+# bundle; the ca-certificates package regenerates/owns it on install.
+seed_ca_certificates() {
+  if [ -s "${ROOTFS}/etc/ssl/certs/ca-certificates.crt" ]; then
+    return 0
+  elif [ -f /etc/ssl/certs/ca-certificates.crt ]; then
+    mkdir -p "${ROOTFS}/etc/ssl/certs"
+    install -m 0644 /etc/ssl/certs/ca-certificates.crt \
+      "${ROOTFS}/etc/ssl/certs/ca-certificates.crt"
+    log "seeded host CA bundle into the rootfs for apt https"
+    return 0
+  else
+    return 1
+  fi
 }
 
 # Link the live system to the Ubuntu 26.04 LTS archive so `sudo apt update`,
 # `sudo apt upgrade`, `sudo apt install ...` and GNOME Software all work.
 write_apt_sources() {
   local suite="${DISTRO_SUITE}"
-  local security="https://security.ubuntu.com/ubuntu/"
+  local scheme="${1:-https}"
+  local security="${scheme}://security.ubuntu.com/ubuntu/"
   mkdir -p "${ROOTFS}/etc/apt/sources.list.d"
   rm -f "${ROOTFS}/etc/apt/sources.list"
   cat > "${ROOTFS}/etc/apt/sources.list.d/ubuntu.sources" <<EOF
 Types: deb
-URIs: https://archive.ubuntu.com/ubuntu/
+URIs: ${scheme}://archive.ubuntu.com/ubuntu/
 Suites: ${suite} ${suite}-updates ${suite}-backports
 Components: main restricted universe multiverse
 Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
@@ -203,9 +222,22 @@ install_rootfs_packages() {
   mkdir -p "${ROOTFS}/usr/sbin" "${ROOTFS}/etc/infinity"
   printf '#!/bin/sh\nexit 101\n' > "${ROOTFS}/usr/sbin/policy-rc.d"
   chmod 0755 "${ROOTFS}/usr/sbin/policy-rc.d"
-  write_apt_sources
-  chroot "${ROOTFS}" env DEBIAN_FRONTEND=noninteractive apt-get update -qq ||
-    die "apt-get update failed inside the rootfs"
+  if seed_ca_certificates; then
+    write_apt_sources
+    chroot "${ROOTFS}" env DEBIAN_FRONTEND=noninteractive apt-get update -qq ||
+      die "apt-get update failed inside the rootfs"
+  else
+    warn "no CA bundle in rootfs or on host; bootstrapping ca-certificates over http"
+    write_apt_sources http
+    chroot "${ROOTFS}" env DEBIAN_FRONTEND=noninteractive apt-get update -qq ||
+      die "apt-get update (http bootstrap) failed inside the rootfs"
+    chroot "${ROOTFS}" env DEBIAN_FRONTEND=noninteractive \
+      apt-get install -y --no-install-recommends ca-certificates ||
+      die "installing ca-certificates (http bootstrap) failed"
+    write_apt_sources
+    chroot "${ROOTFS}" env DEBIAN_FRONTEND=noninteractive apt-get update -qq ||
+      die "apt-get update failed inside the rootfs"
+  fi
   chroot "${ROOTFS}" env DEBIAN_FRONTEND=noninteractive \
     apt-get install -y --no-install-recommends \
     sudo ufw grim xwayland network-manager wpasupplicant dbus wl-clipboard \
