@@ -115,6 +115,18 @@ Rules:
 
 ## Work log
 
+### 2026-12-30 — Calamares erase-disk root partition missing: explicit layout + pre-unpack guard
+- **Agent:** InfinityLinuxManager subagent (code ONLY by free Gemini agents, 16,977 tokens total incl. rejected drafts, $0; tasked/reviewed/applied/tested by subagent, NOT pushed)
+- **Commit:** pending
+- **Changed:** Evidence: QEMU erase After bar EFI 512MiB + 19.5GiB free space, summary only EFI, unpackfs rsync into RAM error 11, disk left with only EFI. Fixed Calamares erase-disk omitting root partition by defining explicit partitionLayout (ext4, /, 100%, minSize 7G).
+  Configured modern efi block (512MiB, /boot/efi), restricted filesystem to ext4, set swap choices to none/file (zram preference), and disabled LUKS/LVM (Infinity initramfs lacks LUKS/LVM tooling).
+  Added shellprocess-infinity-root-check guard script to fail-closed before unpackfs if target root is not a valid block device or has <4GiB free space.
+  Added build-live-iso.sh assertions ensuring partitionLayout configuration, script execution permissions, and exec order (mount < infinity-root-check < unpackfs).
+- **Files:** `installer/calamares/modules/partition.conf`, `installer/calamares/modules/shellprocess-infinity-root-check.conf`, `installer/calamares/scripts/infinity-root-check.sh`, `installer/calamares/settings.conf`, `build-live-iso.sh`, `WORKING.md`
+- **Checked:** YAML parse all Calamares confs; sh -n guard; bash -n build; guard simulation tmpfs-reject + real-disk-mount accept
+- **Not checked:** ISO build/CI/QEMU erase-disk install retest, real hardware
+- **Next:** push with integration snapshot, CI, QEMU erase install: After bar + summary show EFI 512MiB + ext4 root rest-of-disk, install completes and installed system reboots; then hardware
+
 ### 2026-12-30 — CI70 QEMU faults: zram module, polkitd user/env, panel heartbeat, Flathub DNS, taskbar default
 - **Agent:** InfinityLinuxManager subagent (code ONLY by free agents: Gemini gemini-3.5-flash-lite + gemini-3.1-flash-lite, 41,556 tokens total incl. rejected/revised diffs, $0; tasked/reviewed/applied/tested by subagent, NOT pushed)
 - **Commit:** pending

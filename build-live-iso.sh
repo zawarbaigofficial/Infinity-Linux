@@ -1693,6 +1693,20 @@ install_calamares_config() {
   install -Dm0644 "${RUST_DIR}/crates/infinity-desktop/assets/wallpapers/bloom.png" \
     "${dest}/branding/infinity/welcome.png"
   chmod 0755 "${dest}"/scripts/*.sh
+  grep -q 'partitionLayout:' "${dest}/modules/partition.conf" || die "partition.conf missing partitionLayout:"
+  grep -q 'mountPoint: "/"' "${dest}/modules/partition.conf" || die "partition.conf missing mountPoint: \"/\""
+  grep -q 'filesystem: "ext4"' "${dest}/modules/partition.conf" || die "partition.conf missing filesystem: \"ext4\""
+  grep -q 'size: "100%"' "${dest}/modules/partition.conf" || die "partition.conf missing size: \"100%\""
+  [ -x "${dest}/scripts/infinity-root-check.sh" ] || die "infinity-root-check.sh is missing or not executable"
+
+  ln_mount=$(grep -n '^[[:space:]]*- mount$' "${dest}/settings.conf" | cut -d: -f1 || true)
+  ln_check=$(grep -n '^[[:space:]]*- shellprocess@infinity-root-check$' "${dest}/settings.conf" | cut -d: -f1 || true)
+  ln_unpack=$(grep -n '^[[:space:]]*- unpackfs$' "${dest}/settings.conf" | cut -d: -f1 || true)
+
+  [ -n "${ln_mount}" ] || die "settings.conf missing exec step mount"
+  [ -n "${ln_check}" ] || die "settings.conf missing exec step shellprocess@infinity-root-check"
+  [ -n "${ln_unpack}" ] || die "settings.conf missing exec step unpackfs"
+  [ "${ln_mount}" -lt "${ln_check}" ] && [ "${ln_check}" -lt "${ln_unpack}" ] || die "settings.conf exec order invalid: expected mount < infinity-root-check < unpackfs"
   if grep -q displaymanager "${dest}/settings.conf"; then
     die "displaymanager module must not be in Calamares settings.conf (no display manager in Infinity OS)"
   fi
