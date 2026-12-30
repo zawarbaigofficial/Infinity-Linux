@@ -163,17 +163,32 @@ bootstrap_rootfs() {
   write_apt_sources
 }
 
-# Ubuntu Base ships no CA bundle, so the first https apt-get update fails
-# cert verification before ca-certificates can install. Seed the host
-# bundle; the ca-certificates package regenerates/owns it on install.
+# Ubuntu Base ships no CA bundle and lacks hashed cert directories, so the
+# first https apt-get update fails cert verification before ca-certificates
+# can install. Seed the host bundle and hashed cert links (dereferencing)
+# so CApath lookups succeed inside the chroot.
 seed_ca_certificates() {
-  if [ -s "${ROOTFS}/etc/ssl/certs/ca-certificates.crt" ]; then
-    return 0
-  elif [ -f /etc/ssl/certs/ca-certificates.crt ]; then
+  local f links_seeded=0
+  if [ -s /etc/ssl/certs/ca-certificates.crt ]; then
     mkdir -p "${ROOTFS}/etc/ssl/certs"
     install -m 0644 /etc/ssl/certs/ca-certificates.crt \
       "${ROOTFS}/etc/ssl/certs/ca-certificates.crt"
     log "seeded host CA bundle into the rootfs for apt https"
+  fi
+
+  if [ -d /etc/ssl/certs ]; then
+    mkdir -p "${ROOTFS}/etc/ssl/certs"
+    for f in /etc/ssl/certs/*.[0-9]; do
+      if [ -e "$f" ]; then
+        cp -Lf --remove-destination "$f" "${ROOTFS}/etc/ssl/certs/" 2>/dev/null && links_seeded=1 || true
+      fi
+    done
+    if [ "$links_seeded" -eq 1 ]; then
+      log "seeded host hashed CA cert links into the rootfs"
+    fi
+  fi
+
+  if [ -s "${ROOTFS}/etc/ssl/certs/ca-certificates.crt" ]; then
     return 0
   else
     return 1
@@ -224,7 +239,8 @@ install_rootfs_packages() {
   chmod 0755 "${ROOTFS}/usr/sbin/policy-rc.d"
   if seed_ca_certificates; then
     write_apt_sources
-    chroot "${ROOTFS}" env DEBIAN_FRONTEND=noninteractive apt-get update -qq ||
+    chroot "${ROOTFS}" env DEBIAN_FRONTEND=noninteractive \
+      apt-get -o Acquire::https::CaInfo=/etc/ssl/certs/ca-certificates.crt update -qq ||
       die "apt-get update failed inside the rootfs"
   else
     warn "no CA bundle in rootfs or on host; bootstrapping ca-certificates over http"
@@ -239,7 +255,8 @@ install_rootfs_packages() {
       die "apt-get update failed inside the rootfs"
   fi
   chroot "${ROOTFS}" env DEBIAN_FRONTEND=noninteractive \
-    apt-get install -y --no-install-recommends \
+    apt-get -o Acquire::https::CaInfo=/etc/ssl/certs/ca-certificates.crt \
+    install -y --no-install-recommends \
     sudo ufw grim xwayland network-manager wpasupplicant dbus wl-clipboard \
     curl ca-certificates rfkill iw pciutils usbutils tzdata \
     fonts-dejavu-core \
