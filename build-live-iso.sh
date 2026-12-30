@@ -1684,6 +1684,9 @@ install_calamares_config() {
   rm -rf "${dest}"
   mkdir -p "${dest}"
   cp -a "${src}/." "${dest}/"
+  # snapshot push 1f1e84e stored infinity-root-check.sh as 100644 (exec mode lost)
+  # so checkout mode must not be trusted
+  chmod +x "${dest}"/scripts/*.sh
   [ -f "${RUST_DIR}/crates/infinity-desktop/assets/infinity-terminal.png" ] ||
     die "Calamares logo asset missing (infinity-terminal.png)"
   [ -f "${RUST_DIR}/crates/infinity-desktop/assets/wallpapers/bloom.png" ] ||
@@ -1692,7 +1695,6 @@ install_calamares_config() {
     "${dest}/branding/infinity/logo.png"
   install -Dm0644 "${RUST_DIR}/crates/infinity-desktop/assets/wallpapers/bloom.png" \
     "${dest}/branding/infinity/welcome.png"
-  chmod 0755 "${dest}"/scripts/*.sh
   grep -q 'partitionLayout:' "${dest}/modules/partition.conf" || die "partition.conf missing partitionLayout:"
   grep -q 'mountPoint: "/"' "${dest}/modules/partition.conf" || die "partition.conf missing mountPoint: \"/\""
   grep -q 'filesystem: "ext4"' "${dest}/modules/partition.conf" || die "partition.conf missing filesystem: \"ext4\""
