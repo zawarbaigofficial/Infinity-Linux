@@ -1,0 +1,250 @@
++ set -euo pipefail
++++ dirname build-live-iso.sh
+++ cd .
+++ pwd
++ ROOT_DIR=/home/runner/work/Infinity-OS/Infinity-OS
++ RUST_DIR=/home/runner/work/Infinity-OS/Infinity-OS/rust-os
++ BUILD_DIR=/home/runner/work/Infinity-OS/Infinity-OS/build
++ ROOTFS=/home/runner/work/Infinity-OS/Infinity-OS/build/rootfs
++ INITRAMFS_DIR=/home/runner/work/Infinity-OS/Infinity-OS/build/initramfs
++ ISO_ROOT=/home/runner/work/Infinity-OS/Infinity-OS/build/iso_root
++ LIMINE_DIR=/home/runner/work/Infinity-OS/Infinity-OS/build/limine
++ APPS_DIR=/home/runner/work/Infinity-OS/Infinity-OS/build/apps
++ DISTRO_SUITE=resolute
++ MIRROR=https://archive.ubuntu.com/ubuntu
++ ISO_NAME=infinity-os-1.0.0-beta-x86_64-live.iso
++ MAINLINE_KERNEL=7.3.9
++ KERNEL_BASE_URL=https://kernel.ubuntu.com/mainline
++ START_TIME=0
++ trap report_failure ERR
++ case "${ISO_NAME}" in
++ printf %s resolute
++ grep -qE '^[a-z][a-z0-9-]*$'
++ case "${BUILD_DIR}" in
++ trap cleanup_mounts EXIT
++ main
++ check_deps
++ missing=()
++ bins=('mksquashfs' 'xorriso' 'cpio' 'gzip' 'git' 'make' 'gcc' 'tar' 'sha256sum' 'chroot' 'depmod' 'ldd' 'busybox' 'find' 'ldconfig' 'curl' 'dpkg-deb')
++ local missing bins
++ '[' 1 '!=' 1 ']'
++ for bin in "${bins[@]}"
++ command -v mksquashfs
++ for bin in "${bins[@]}"
++ command -v xorriso
++ for bin in "${bins[@]}"
++ command -v cpio
++ for bin in "${bins[@]}"
++ command -v gzip
++ for bin in "${bins[@]}"
++ command -v git
++ for bin in "${bins[@]}"
++ command -v make
++ for bin in "${bins[@]}"
++ command -v gcc
++ for bin in "${bins[@]}"
++ command -v tar
++ for bin in "${bins[@]}"
++ command -v sha256sum
++ for bin in "${bins[@]}"
++ command -v chroot
++ for bin in "${bins[@]}"
++ command -v depmod
++ for bin in "${bins[@]}"
++ command -v ldd
++ for bin in "${bins[@]}"
++ command -v busybox
++ for bin in "${bins[@]}"
++ command -v find
++ for bin in "${bins[@]}"
++ command -v ldconfig
++ for bin in "${bins[@]}"
++ command -v curl
++ for bin in "${bins[@]}"
++ command -v dpkg-deb
++ '[' 0 -eq 0 ']'
+++ id -u
++ '[' 0 -eq 0 ']'
++ build_rust
++ '[' 1 = 1 ']'
++ log 'reusing rust-os/target/release'
++ printf '\033[1;36m[infinity-build %4ds]\033[0m %s\n' 1 'reusing rust-os/target/release'
+[1;36m[infinity-build    1s][0m reusing rust-os/target/release
++ return
++ bootstrap_rootfs
++ '[' resolute = resolute ']'
++ '[' 0 = 1 ']'
++ log 'bootstrapping Ubuntu Base 26.04.1'
++ printf '\033[1;36m[infinity-build %4ds]\033[0m %s\n' 1 'bootstrapping Ubuntu Base 26.04.1'
+[1;36m[infinity-build    1s][0m bootstrapping Ubuntu Base 26.04.1
++ assert_no_rootfs_mounts
++ local fs
++ for fs in proc sys dev dev/pts
++ mountpoint -q /home/runner/work/Infinity-OS/Infinity-OS/build/rootfs/proc
++ for fs in proc sys dev dev/pts
++ mountpoint -q /home/runner/work/Infinity-OS/Infinity-OS/build/rootfs/sys
++ for fs in proc sys dev dev/pts
++ mountpoint -q /home/runner/work/Infinity-OS/Infinity-OS/build/rootfs/dev
++ for fs in proc sys dev dev/pts
++ mountpoint -q /home/runner/work/Infinity-OS/Infinity-OS/build/rootfs/dev/pts
++ local base_tar=ubuntu-base-26.04.1-base-amd64.tar.gz
++ local base_url=https://cdimage.ubuntu.com/ubuntu-base/releases/26.04/release/ubuntu-base-26.04.1-base-amd64.tar.gz
++ local base_sha256=a496a960472ce474a59590b8987d3a1135d3cbef1991f3b1abe8cacfea8bf85a
++ local cache_dir=/home/runner/work/Infinity-OS/Infinity-OS/build/cache
++ local cached_tar=/home/runner/work/Infinity-OS/Infinity-OS/build/cache/ubuntu-base-26.04.1-base-amd64.tar.gz
++ mkdir -p /home/runner/work/Infinity-OS/Infinity-OS/build/cache
++ '[' -f /home/runner/work/Infinity-OS/Infinity-OS/build/cache/ubuntu-base-26.04.1-base-amd64.tar.gz ']'
++ log 'downloading Ubuntu Base tarball'
++ printf '\033[1;36m[infinity-build %4ds]\033[0m %s\n' 1 'downloading Ubuntu Base tarball'
+[1;36m[infinity-build    1s][0m downloading Ubuntu Base tarball
++ curl -fL --retry 3 https://cdimage.ubuntu.com/ubuntu-base/releases/26.04/release/ubuntu-base-26.04.1-base-amd64.tar.gz -o /home/runner/work/Infinity-OS/Infinity-OS/build/cache/ubuntu-base-26.04.1-base-amd64.tar.gz.part
+  % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current
+                                 Dload  Upload   Total   Spent    Left  Speed
+  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0100 33.3M  100 33.3M    0     0  95.7M      0 --:--:-- --:--:-- --:--:-- 96.0M
++ echo 'a496a960472ce474a59590b8987d3a1135d3cbef1991f3b1abe8cacfea8bf85a  /home/runner/work/Infinity-OS/Infinity-OS/build/cache/ubuntu-base-26.04.1-base-amd64.tar.gz.part'
++ sha256sum -c --strict
+/home/runner/work/Infinity-OS/Infinity-OS/build/cache/ubuntu-base-26.04.1-base-amd64.tar.gz.part: OK
++ mv /home/runner/work/Infinity-OS/Infinity-OS/build/cache/ubuntu-base-26.04.1-base-amd64.tar.gz.part /home/runner/work/Infinity-OS/Infinity-OS/build/cache/ubuntu-base-26.04.1-base-amd64.tar.gz
++ rm -rf /home/runner/work/Infinity-OS/Infinity-OS/build/rootfs
++ mkdir -p /home/runner/work/Infinity-OS/Infinity-OS/build/rootfs
++ log 'extracting Ubuntu Base tarball'
++ printf '\033[1;36m[infinity-build %4ds]\033[0m %s\n' 1 'extracting Ubuntu Base tarball'
+[1;36m[infinity-build    1s][0m extracting Ubuntu Base tarball
++ tar -xpf /home/runner/work/Infinity-OS/Infinity-OS/build/cache/ubuntu-base-26.04.1-base-amd64.tar.gz -C /home/runner/work/Infinity-OS/Infinity-OS/build/rootfs --numeric-owner
++ mkdir -p /home/runner/work/Infinity-OS/Infinity-OS/build/rootfs/proc /home/runner/work/Infinity-OS/Infinity-OS/build/rootfs/sys /home/runner/work/Infinity-OS/Infinity-OS/build/rootfs/dev /home/runner/work/Infinity-OS/Infinity-OS/build/rootfs/run /home/runner/work/Infinity-OS/Infinity-OS/build/rootfs/tmp /home/runner/work/Infinity-OS/Infinity-OS/build/rootfs/media /home/runner/work/Infinity-OS/Infinity-OS/build/rootfs/mnt /home/runner/work/Infinity-OS/Infinity-OS/build/rootfs/root /home/runner/work/Infinity-OS/Infinity-OS/build/rootfs/etc/infinity /home/runner/work/Infinity-OS/Infinity-OS/build/rootfs/opt
++ chmod 1777 /home/runner/work/Infinity-OS/Infinity-OS/build/rootfs/tmp
++ rm -f /home/runner/work/Infinity-OS/Infinity-OS/build/rootfs/etc/resolv.conf
++ printf 'nameserver 1.1.1.1\nnameserver 8.8.8.8\n'
++ printf 'Infinitylinux\n'
++ printf '127.0.0.1 localhost\n127.0.1.1 Infinitylinux\n::1 localhost ip6-localhost ip6-loopback\n'
++ write_apt_sources
++ local suite=resolute
++ local security=https://security.ubuntu.com/ubuntu/
++ mkdir -p /home/runner/work/Infinity-OS/Infinity-OS/build/rootfs/etc/apt/sources.list.d
++ rm -f /home/runner/work/Infinity-OS/Infinity-OS/build/rootfs/etc/apt/sources.list
++ cat
++ '[' -f /usr/share/keyrings/ubuntu-archive-keyring.gpg ']'
++ '[' '!' -f /home/runner/work/Infinity-OS/Infinity-OS/build/rootfs/usr/share/keyrings/ubuntu-archive-keyring.gpg ']'
++ log 'APT sources linked to Ubuntu resolute (resolute-updates, resolute-security)'
++ printf '\033[1;36m[infinity-build %4ds]\033[0m %s\n' 2 'APT sources linked to Ubuntu resolute (resolute-updates, resolute-security)'
+[1;36m[infinity-build    2s][0m APT sources linked to Ubuntu resolute (resolute-updates, resolute-security)
++ mount_rootfs
++ for fs in proc sys dev dev/pts
++ mkdir -p /home/runner/work/Infinity-OS/Infinity-OS/build/rootfs/proc
++ mountpoint -q /home/runner/work/Infinity-OS/Infinity-OS/build/rootfs/proc
++ mount --bind /proc /home/runner/work/Infinity-OS/Infinity-OS/build/rootfs/proc
++ for fs in proc sys dev dev/pts
++ mkdir -p /home/runner/work/Infinity-OS/Infinity-OS/build/rootfs/sys
++ mountpoint -q /home/runner/work/Infinity-OS/Infinity-OS/build/rootfs/sys
++ mount --bind /sys /home/runner/work/Infinity-OS/Infinity-OS/build/rootfs/sys
++ for fs in proc sys dev dev/pts
++ mkdir -p /home/runner/work/Infinity-OS/Infinity-OS/build/rootfs/dev
++ mountpoint -q /home/runner/work/Infinity-OS/Infinity-OS/build/rootfs/dev
++ mount --bind /dev /home/runner/work/Infinity-OS/Infinity-OS/build/rootfs/dev
++ for fs in proc sys dev dev/pts
++ mkdir -p /home/runner/work/Infinity-OS/Infinity-OS/build/rootfs/dev/pts
++ mountpoint -q /home/runner/work/Infinity-OS/Infinity-OS/build/rootfs/dev/pts
++ mount --bind /dev/pts /home/runner/work/Infinity-OS/Infinity-OS/build/rootfs/dev/pts
++ install_rootfs_packages
++ '[' 0 = 1 ']'
++ log 'installing Ubuntu runtime packages inside the resolute rootfs'
++ printf '\033[1;36m[infinity-build %4ds]\033[0m %s\n' 2 'installing Ubuntu runtime packages inside the resolute rootfs'
+[1;36m[infinity-build    2s][0m installing Ubuntu runtime packages inside the resolute rootfs
++ mkdir -p /home/runner/work/Infinity-OS/Infinity-OS/build/rootfs/usr/sbin /home/runner/work/Infinity-OS/Infinity-OS/build/rootfs/etc/infinity
++ printf '#!/bin/sh\nexit 101\n'
++ chmod 0755 /home/runner/work/Infinity-OS/Infinity-OS/build/rootfs/usr/sbin/policy-rc.d
++ write_apt_sources
++ local suite=resolute
++ local security=https://security.ubuntu.com/ubuntu/
++ mkdir -p /home/runner/work/Infinity-OS/Infinity-OS/build/rootfs/etc/apt/sources.list.d
++ rm -f /home/runner/work/Infinity-OS/Infinity-OS/build/rootfs/etc/apt/sources.list
++ cat
++ '[' -f /usr/share/keyrings/ubuntu-archive-keyring.gpg ']'
++ '[' '!' -f /home/runner/work/Infinity-OS/Infinity-OS/build/rootfs/usr/share/keyrings/ubuntu-archive-keyring.gpg ']'
++ log 'APT sources linked to Ubuntu resolute (resolute-updates, resolute-security)'
++ printf '\033[1;36m[infinity-build %4ds]\033[0m %s\n' 2 'APT sources linked to Ubuntu resolute (resolute-updates, resolute-security)'
+[1;36m[infinity-build    2s][0m APT sources linked to Ubuntu resolute (resolute-updates, resolute-security)
++ chroot /home/runner/work/Infinity-OS/Infinity-OS/build/rootfs env DEBIAN_FRONTEND=noninteractive apt-get update -qq
+W: Failed to fetch https://archive.ubuntu.com/ubuntu/dists/resolute/InRelease  SSL connection failed: error:0A000086:SSL routines::certificate verify failed / Success [IP: 185.125.190.83 443]
+W: Failed to fetch https://archive.ubuntu.com/ubuntu/dists/resolute-updates/InRelease  SSL connection failed: error:0A000086:SSL routines::certificate verify failed / Success [IP: 91.189.90.11 443]
+W: Failed to fetch https://archive.ubuntu.com/ubuntu/dists/resolute-backports/InRelease  SSL connection failed: error:0A000086:SSL routines::certificate verify failed / Success [IP: 185.125.190.81 443]
+W: Failed to fetch https://security.ubuntu.com/ubuntu/dists/resolute-security/InRelease  SSL connection failed: error:0A000086:SSL routines::certificate verify failed / Success [IP: 91.189.92.24 443]
+W: Some index files failed to download. They have been ignored, or old ones used instead.
++ chroot /home/runner/work/Infinity-OS/Infinity-OS/build/rootfs env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends sudo ufw grim xwayland network-manager wpasupplicant dbus wl-clipboard curl ca-certificates rfkill iw pciutils usbutils tzdata fonts-dejavu-core libpam0g libpam-runtime libpam-modules whiptail rsync udev xdg-desktop-portal xdg-desktop-portal-wlr upower brightnessctl wireless-regdb bash-completion nano gdisk parted dosfstools fdisk efibootmgr initramfs-tools grub-common grub2-common grub-efi-amd64-bin grub-pc-bin
+Reading package lists...
+Building dependency tree...
+Reading state information...
+Package ca-certificates is not available, but is referred to by another package.
+This may mean that the package is missing, has been obsoleted, or
+is only available from another source
+
+Package bash-completion is not available, but is referred to by another package.
+This may mean that the package is missing, has been obsoleted, or
+is only available from another source
+
+Package whiptail is not available, but is referred to by another package.
+This may mean that the package is missing, has been obsoleted, or
+is only available from another source
+
+Package parted is not available, but is referred to by another package.
+This may mean that the package is missing, has been obsoleted, or
+is only available from another source
+
+Package dosfstools is not available, but is referred to by another package.
+This may mean that the package is missing, has been obsoleted, or
+is only available from another source
+
+E: Unable to locate package sudo
+E: Unable to locate package ufw
+E: Unable to locate package grim
+E: Unable to locate package xwayland
+E: Unable to locate package network-manager
+E: Unable to locate package wpasupplicant
+E: Unable to locate package dbus
+E: Unable to locate package wl-clipboard
+E: Unable to locate package curl
+E: Package 'ca-certificates' has no installation candidate
+E: Unable to locate package rfkill
+E: Unable to locate package iw
+E: Unable to locate package pciutils
+E: Unable to locate package usbutils
+E: Unable to locate package tzdata
+E: Unable to locate package fonts-dejavu-core
+E: Package 'whiptail' has no installation candidate
+E: Unable to locate package rsync
+E: Unable to locate package udev
+E: Unable to locate package xdg-desktop-portal
+E: Unable to locate package xdg-desktop-portal-wlr
+E: Unable to locate package upower
+E: Unable to locate package brightnessctl
+E: Unable to locate package wireless-regdb
+E: Package 'bash-completion' has no installation candidate
+E: Unable to locate package nano
+E: Unable to locate package gdisk
+E: Package 'parted' has no installation candidate
+E: Package 'dosfstools' has no installation candidate
+E: Unable to locate package fdisk
+E: Unable to locate package efibootmgr
+E: Unable to locate package initramfs-tools
+E: Unable to locate package grub-common
+E: Unable to locate package grub2-common
+E: Unable to locate package grub-efi-amd64-bin
+E: Unable to locate package grub-pc-bin
++ die 'installing the Ubuntu runtime packages failed'
++ printf '\033[1;31m[error]\033[0m %s\n' 'installing the Ubuntu runtime packages failed'
+[1;31m[error][0m installing the Ubuntu runtime packages failed
++ exit 1
++ cleanup_mounts
++ unmount_rootfs
++ for fs in dev/pts dev sys proc
++ mountpoint -q /home/runner/work/Infinity-OS/Infinity-OS/build/rootfs/dev/pts
++ umount -l /home/runner/work/Infinity-OS/Infinity-OS/build/rootfs/dev/pts
++ for fs in dev/pts dev sys proc
++ mountpoint -q /home/runner/work/Infinity-OS/Infinity-OS/build/rootfs/dev
++ umount -l /home/runner/work/Infinity-OS/Infinity-OS/build/rootfs/dev
++ for fs in dev/pts dev sys proc
++ mountpoint -q /home/runner/work/Infinity-OS/Infinity-OS/build/rootfs/sys
++ umount -l /home/runner/work/Infinity-OS/Infinity-OS/build/rootfs/sys
++ for fs in dev/pts dev sys proc
++ mountpoint -q /home/runner/work/Infinity-OS/Infinity-OS/build/rootfs/proc
++ umount -l /home/runner/work/Infinity-OS/Infinity-OS/build/rootfs/proc
