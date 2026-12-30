@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use wayland_client::protocol::{wl_registry, wl_seat};
-use wayland_client::delegate_noop;
+use wayland_client::{delegate_noop, event_created_child};
 use wayland_client::{ConnectError, Connection, Dispatch, Proxy, QueueHandle};
 use wayland_protocols_wlr::foreign_toplevel::v1::client::{
     zwlr_foreign_toplevel_handle_v1::{self, ZwlrForeignToplevelHandleV1},
@@ -204,6 +204,11 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
 }
 
 impl Dispatch<ZwlrForeignToplevelManagerV1, ()> for State {
+    // The manager's `toplevel` event (opcode 0) creates a handle child;
+    // without this specialization wayland-client panics (and with
+    // panic=abort the whole panel dies) when the first window opens.
+    event_created_child!(State, ZwlrForeignToplevelManagerV1, [0 => (ZwlrForeignToplevelHandleV1, ())]);
+
     fn event(
         state: &mut Self,
         _: &ZwlrForeignToplevelManagerV1,

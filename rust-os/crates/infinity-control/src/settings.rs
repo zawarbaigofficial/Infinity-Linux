@@ -438,10 +438,11 @@ impl SettingsApp {
                 valid_component_theme(&config_value(&config, key, "system")),
             );
         }
-        let taskbar_style = if config_value(&config, "taskbar_style", "classic") == "smooth" {
-            "smooth".to_string()
-        } else {
+        // Smooth floating taskbar is the default; classic only when chosen.
+        let taskbar_style = if config_value(&config, "taskbar_style", "smooth") == "classic" {
             "classic".to_string()
+        } else {
+            "smooth".to_string()
         };
         let filemanager_appearance = valid_fm_appearance(&config_value(&config, "filemanager_appearance", "opaque"));
         let filemanager_glass_alpha = parse_fm_glass_percent(&config_value(&config, "filemanager_glass_alpha", "0.82"));

@@ -565,10 +565,17 @@ for pk in /usr/libexec/udisks2/udisksd /usr/lib/udisks2/udisksd; do
   if [ -x "$pk" ]; then UDISKSD="$pk"; break; fi
 done
 if [ -n "$UDISKSD" ]; then
+  mkdir -p /run/udisks2 /var/lib/udisks2
   ( while :; do
-      "$UDISKSD" >>/tmp/udisksd.log 2>&1
-      log "udisksd exited; restarting in 2s"
-      sleep 2
+      t_start=$(date +%s)
+      # --no-debug keeps udisksd in the foreground; without it the parent
+      # forks and exits, the supervisor respawns, and every later instance
+      # fails to acquire the D-Bus name in a 2s loop.
+      "$UDISKSD" --no-debug >>/tmp/udisksd.log 2>&1
+      code=$?
+      duration=$(( $(date +%s) - t_start ))
+      log "udisksd exited (code $code, ran ${duration}s); restarting"
+      if [ "$duration" -lt 5 ]; then sleep 5; else sleep 2; fi
     done ) &
   log "udisksd started ($UDISKSD, supervised)"
 else

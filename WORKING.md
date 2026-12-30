@@ -115,6 +115,15 @@ Rules:
 
 ## Work log
 
+### 2026-12-29 — QEMU loop fix: panel abort on window open, udisksd loop, smooth default
+- **Agent:** InfinityLinuxManager (code by free API-key agent Gemini gemini-3.5-flash-lite, 3836 tokens; reviewed/applied/tested/pushed by InfinityLinuxManager)
+- **Commit:** pending (after fix3 `a654c6b`, CI run 63 green, release ISO QEMU-tested locally)
+- **Changed:** QEMU screenshot test of the released ISO found the real taskbar-disappears root cause: `infinity-panel` aborted (status 134, watchdog loop) when a window opened because `windows.rs` lacked `event_created_child!` specialization for `zwlr_foreign_toplevel_manager_v1` toplevel event (opcode 0 creates handle child; panic=abort kills panel). Added specialization. udisksd respawned every 2s because it daemonized and later instances could not acquire the D-Bus name: run `--no-debug` foreground, create `/run/udisks2` + `/var/lib/udisks2`, log exit code/duration, 5s backoff on fast failure. Smooth floating taskbar is now the default when `taskbar_style` is absent (classic still selectable in Settings/panel menu).
+- **Files:** `rust-os/crates/infinity-desktop/src/windows.rs`, `rust-os/crates/infinity-desktop/src/system.rs`, `rust-os/crates/infinity-control/src/settings.rs`, `rust-os/desktop/infinity-session.sh`, `WORKING.md`
+- **Checked:** cargo check workspace PASS, desktop tests 10/10, sh -n session PASS; QEMU retest after CI/release.
+- **Not checked:** real hardware.
+- **Next:** CI, download ISO, QEMU screenshots desktop + terminal open (taskbar must stay), Baig hardware retest.
+
 ### 2026-12-29 — Wi-Fi panel Connect clipped + rfkill permission + connect retry
 - **Agent:** InfinityLinuxManager subagent (code by free API-key agents: Gemini gemini-3.5-flash + gemini-3.5-flash-lite, NaraRouter mistral-medium-free attempt rejected; reviewed/applied/tested by subagent, not pushed)
 - **Commit:** pending

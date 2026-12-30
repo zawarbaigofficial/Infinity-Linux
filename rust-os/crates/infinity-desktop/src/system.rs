@@ -103,7 +103,7 @@ impl Default for DesktopPrefs {
             ui_scale: 100,
             taskbar_align: "center".to_string(),
             theme_mode: "dark".to_string(),
-            taskbar_style: "classic".to_string(),
+            taskbar_style: "smooth".to_string(),
             search_visible: true,
             theme_desktop: "system".to_string(),
             theme_taskbar: "system".to_string(),
@@ -180,7 +180,7 @@ pub fn load_prefs() -> DesktopPrefs {
         .get("taskbar_style")
         .cloned()
         .filter(|v| v == "classic" || v == "smooth")
-        .unwrap_or_else(|| "classic".to_string());
+        .unwrap_or_else(|| "smooth".to_string());
     let search_visible = map
         .get("search_visible")
         .map(|v| {
