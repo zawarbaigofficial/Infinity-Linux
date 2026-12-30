@@ -1,0 +1,28 @@
+componentName: infinity
+
+strings:
+  productName: "Infinity OS"
+  shortProductName: "Infinity"
+  version: "1.0.0-beta"
+  shortVersion: "1.0"
+  versionedName: "Infinity OS 1.0.0-beta (Resolute)"
+  shortVersionedName: "Infinity 1.0"
+  bootloaderEntryName: "InfinityLinux"
+  productUrl: ""
+  supportUrl: ""
+  knownIssuesUrl: ""
+  releaseNotesUrl: ""
+
+images:
+  productLogo: "logo.png"
+  productIcon: "logo.png"
+  productWelcome: "welcome.png"
+
+slideshow: "slideshow.qml"
+slideshowAPI: 2
+
+style:
+  sidebarBackground: "#0b1220"
+  sidebarText: "#ffffff"
+  sidebarTextSelect: "#4dff7c"
+  sidebarTextHighlight: "#4dff7c"

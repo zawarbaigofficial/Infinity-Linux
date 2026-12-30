@@ -24,7 +24,7 @@ Inside the terminal `sudo apt update`, `sudo apt upgrade` and
 | **Infinity Notepad** | Default text editor (Helix fork, Rust), opened in an Infinity Terminal window | [zawarbaigofficial/InfinityNotepad](https://github.com/zawarbaigofficial/InfinityNotepad) |
 | **Screenshot** | Wayland screen capture with `grim` to `Pictures` in your home folder (Print key or desktop menu) | `grim` + `desktop/infinity-screenshot.sh` |
 | **NetworkManager** | Real Wi-Fi/Ethernet connections from Ubuntu 26.04 LTS, used by the desktop panel and Settings | Ubuntu package |
-| **Install Infinity OS** | Disk installer (language, keyboard, timezone, hostname, user, password, sudo, partitioning with automatic mode or cfdisk, GRUB UEFI/BIOS) | `rust-os/desktop/infinity-install.sh` |
+| **Install Infinity OS** | Disk installer with Calamares GUI (primary) and whiptail TUI fallback (language, keyboard, timezone, hostname, user, password, sudo, partitioning, GRUB UEFI/BIOS) | `rust-os/desktop/infinity-install-gui.sh`, `installer/calamares/`, TUI `rust-os/desktop/infinity-install.sh` |
 | **infinity-init** | PID 1 init (mounts, zram, coldplug, session) | Infinity OS crate |
 | **udev-rs** | Plug-and-play driver probe from `sysfs` | Infinity OS crate |
 
@@ -94,16 +94,9 @@ in the Ventoy menu.
 
 ## Install Infinity OS on a disk
 
-The desktop has an **Install Infinity OS** icon (also in the Start menu). It
-opens Infinity Terminal and starts the installer. You can also run
-`sudo infinity-install` in any terminal.
+The desktop icon or Start menu opens the graphical Calamares installer for a straightforward desktop setup. If Calamares is missing or fails to start, the launcher automatically falls back to the text-based installer in Infinity Terminal; you can also run `sudo infinity-install` manually from the terminal at any time.
 
-The installer sets the language, keyboard, timezone, computer name (default
-`Infinitylinux`), user name, password and sudo access. It partitions the disk
-automatically (EFI system partition + 2 GB swap + ext4 root, or a BIOS boot
-partition on BIOS systems) or lets you partition manually with `cfdisk`. It
-copies the clean live system, installs GRUB for UEFI (with the removable
-`EFI/BOOT/BOOTX64.EFI` fallback) or BIOS, and creates the initramfs.
+The installer guides you through language, keyboard, timezone, computer name (default `Infinitylinux`), user creation, password, and sudo rights. It handles partitioning automatically (ESP plus ext4 root, with optional swap) or allows manual layout, then copies the clean live system, installs GRUB UEFI with removable fallback (or BIOS), and generates the initramfs.
 
 After installation the computer boots from the disk, and the terminal prompt is
 `<user>@Infinitylinux`. The live ISO lets you press Enter at the welcome gate

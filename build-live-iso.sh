@@ -5,7 +5,7 @@
 #
 # Builds a bootable UEFI + BIOS ISO in a few minutes instead of bootstrapping
 # and apt-installing a full Ubuntu system:
-#   1. debootstrap minbase only (no package downloads inside the chroot),
+#   1. unpack pinned Ubuntu Base 26.04.1 tarball,
 #   2. copy the desktop binaries, the Rust userland and every shared library
 #      they need from the build host,
 #   3. download the Ubuntu mainline kernel (image + modules .deb) and take
@@ -15,7 +15,7 @@
 #
 # Environment:
 #   ISO_NAME        output file name
-#   DISTRO_SUITE    Ubuntu suite for debootstrap (default: resolute, Ubuntu 26.04 LTS)
+#   DISTRO_SUITE    Ubuntu suite (must be resolute, Ubuntu 26.04 LTS)
 #   MIRROR          apt mirror (default: https://archive.ubuntu.com/ubuntu)
 #   MAINLINE_KERNEL pinned Ubuntu mainline kernel version such as "7.3.9",
 #                   or "none" to copy the build host kernel (default: 7.3.9)
@@ -66,7 +66,7 @@ case "${BUILD_DIR}" in
 esac
 
 check_deps() {
-  local missing=() bins=(mksquashfs xorriso cpio gzip git make gcc debootstrap \
+  local missing=() bins=(mksquashfs xorriso cpio gzip git make gcc tar sha256sum \
     chroot depmod ldd busybox find ldconfig curl dpkg-deb)
   if [ "${SKIP_RUST_BUILD:-0}" != "1" ]; then
     bins+=(cargo)
@@ -119,16 +119,36 @@ assert_no_rootfs_mounts() {
 }
 
 bootstrap_rootfs() {
+  [ "${DISTRO_SUITE}" = "resolute" ] || die "DISTRO_SUITE must be resolute for Ubuntu Base 26.04.1"
   if [ "${SKIP_ROOTFS:-0}" = "1" ] && [ -x "${ROOTFS}/bin/sh" ]; then
     log "reusing existing rootfs"
     return
   fi
-  log "debootstrap ${DISTRO_SUITE} (minbase only)"
+  log "bootstrapping Ubuntu Base 26.04.1"
   assert_no_rootfs_mounts
+  
+  local base_tar="ubuntu-base-26.04.1-base-amd64.tar.gz"
+  local base_url="https://cdimage.ubuntu.com/ubuntu-base/releases/26.04/release/${base_tar}"
+  local base_sha256="a496a960472ce474a59590b8987d3a1135d3cbef1991f3b1abe8cacfea8bf85a"
+  local cache_dir="${BUILD_DIR}/cache"
+  local cached_tar="${cache_dir}/${base_tar}"
+  
+  mkdir -p "${cache_dir}"
+  if [ -f "${cached_tar}" ]; then
+    log "verifying cached Ubuntu Base tarball"
+    echo "${base_sha256}  ${cached_tar}" | sha256sum -c --strict || die "cached Ubuntu Base tarball sha256 mismatch"
+  else
+    log "downloading Ubuntu Base tarball"
+    curl -fL --retry 3 "${base_url}" -o "${cached_tar}.part" || die "failed to download Ubuntu Base tarball"
+    echo "${base_sha256}  ${cached_tar}.part" | sha256sum -c --strict || die "downloaded Ubuntu Base tarball sha256 mismatch"
+    mv "${cached_tar}.part" "${cached_tar}"
+  fi
+
   rm -rf "${ROOTFS}"
   mkdir -p "${ROOTFS}"
-  debootstrap --arch=amd64 --variant=minbase --components=main,restricted,universe,multiverse \
-    "${DISTRO_SUITE}" "${ROOTFS}" "${MIRROR}" >/dev/null
+  
+  log "extracting Ubuntu Base tarball"
+  tar -xpf "${cached_tar}" -C "${ROOTFS}" --numeric-owner || die "failed to extract Ubuntu Base tarball"
 
   mkdir -p "${ROOTFS}"/{proc,sys,dev,run,tmp,media,mnt,root,etc/infinity,opt}
   chmod 1777 "${ROOTFS}/tmp"
@@ -175,7 +195,7 @@ EOF
 # NetworkManager + wpa_supplicant, D-Bus policies, sudo, ufw firewall, grim
 # screenshots, XWayland (Wine), timezone data and apt package lists.
 install_rootfs_packages() {
-  if [ "${SKIP_ROOTFS:-0}" = "1" ] && [ -f "${ROOTFS}/etc/infinity/packages-ready" ]; then
+  if [ "${SKIP_ROOTFS:-0}" = "1" ] && [ -f "${ROOTFS}/etc/infinity/packages-ready-v2" ]; then
     log "reusing installed rootfs packages"
     return
   fi
@@ -192,7 +212,9 @@ install_rootfs_packages() {
     curl ca-certificates rfkill iw pciutils usbutils tzdata \
     fonts-dejavu-core \
     libpam0g libpam-runtime libpam-modules \
-    whiptail rsync ||
+    whiptail rsync \
+    udev xdg-desktop-portal xdg-desktop-portal-wlr upower brightnessctl wireless-regdb bash-completion nano \
+    gdisk parted dosfstools fdisk efibootmgr initramfs-tools grub-common grub2-common grub-efi-amd64-bin grub-pc-bin ||
     die "installing the Ubuntu runtime packages failed"
   # Software center and package backends. Install one by one so an optional
   # package that is missing from the archive cannot stop the ISO build.
@@ -202,12 +224,16 @@ install_rootfs_packages() {
   # installed so sound and Bluetooth work like on Ubuntu.
   # Core packages: the desktop, disks and GTK theme sync break without
   # these, so a failure must fail the build instead of shipping broken.
+  # Calamares GUI installer + disk/boot tools are core: a broken installer
+  # must fail the build, not ship. Do NOT add calamares-settings-ubuntu-common
+  # (pulls kdialog/automirror/systemd assumptions Infinity OS does not have).
   for pkg in libgl1-mesa-dri libegl1 libgles2 libgbm1 \
     mesa-vulkan-drivers mesa-va-drivers \
     labwc cage seatd udisks2 ntfs-3g exfatprogs \
     gvfs gvfs-backends \
     libglib2.0-bin gsettings-desktop-schemas dconf-service \
-    libgtk-4-1 libadwaita-1-0 polkitd; do
+    libgtk-4-1 libadwaita-1-0 polkitd calamares qt6-wayland \
+    squashfs-tools e2fsprogs locales; do
     chroot "${ROOTFS}" env DEBIAN_FRONTEND=noninteractive \
       apt-get install -y --no-install-recommends "${pkg}" >/dev/null 2>&1 ||
       die "core package ${pkg} failed to install in ${DISTRO_SUITE}"
@@ -216,13 +242,19 @@ install_rootfs_packages() {
   chroot "${ROOTFS}" gsettings list-schemas 2>/dev/null |
     grep -qx 'org.gnome.desktop.interface' ||
     die "org.gnome.desktop.interface schema missing in rootfs"
+  
+  local labwc_ver
+  labwc_ver="$(chroot "${ROOTFS}" dpkg-query -W -f='${Version}' labwc 2>/dev/null || true)"
+  log "labwc version in rootfs: ${labwc_ver} (expected 0.9.x)"
+  case "${labwc_ver}" in
+    0.9.*) ;;
+    *) die "labwc version check failed: expected 0.9.x, got '${labwc_ver}'" ;;
+  esac
+
   for pkg in gnome-software packagekit flatpak gnome-software-plugin-flatpak \
     libgtk-3-0t64 libcairo2 libpangocairo-1.0-0 \
     libudev1 libdrm2 \
     intel-media-va-driver libvte-2.91-0 \
-    locales gdisk parted dosfstools \
-    fdisk efibootmgr initramfs-tools grub-common grub2-common \
-    grub-efi-amd64-bin grub-pc-bin \
     wlopm \
     pipewire pipewire-pulse pipewire-alsa wireplumber alsa-utils bluez; do
     if ! chroot "${ROOTFS}" env DEBIAN_FRONTEND=noninteractive \
@@ -241,8 +273,20 @@ install_rootfs_packages() {
   chroot "${ROOTFS}" env DEBIAN_FRONTEND=noninteractive apt-get update -qq || true
   chroot "${ROOTFS}" apt-get clean || true
   rm -f "${ROOTFS}/usr/sbin/policy-rc.d" || true
-  touch "${ROOTFS}/etc/infinity/packages-ready"
+  rm -f "${ROOTFS}/etc/infinity/packages-ready" || true
+  touch "${ROOTFS}/etc/infinity/packages-ready-v2"
   log "Ubuntu runtime packages installed (apt, NetworkManager, ufw, grim, XWayland)"
+}
+
+write_package_manifest() {
+  log "writing package manifest"
+  mkdir -p "${ROOTFS}/etc/infinity"
+  local tmp_manifest="${BUILD_DIR}/package-manifest.tmp"
+  if ! chroot "${ROOTFS}" dpkg-query -W -f='${Package}\t${Version}\t${Architecture}\n' | sort > "${tmp_manifest}"; then
+    die "dpkg-query failed generating package manifest"
+  fi
+  [ -s "${tmp_manifest}" ] || die "generated package manifest is empty"
+  mv "${tmp_manifest}" "${ROOTFS}/etc/infinity/package-manifest.txt"
 }
 
 # --- shared library closure -------------------------------------------------
@@ -981,7 +1025,7 @@ EOF
   write_desktop_entry "Brave Browser" "Web browser" "brave-browser %U" "brave-browser"
   write_desktop_entry "Infinity Task Manager" "Task manager and performance monitor" "infinity-task-manager" "infinity-task-manager"
   write_desktop_entry "Settings" "System, display, network and privacy settings" "infinity-settings" "infinity-settings"
-  write_desktop_entry "Install Infinity OS" "Install Infinity OS to a disk (partitions, user, password, sudo)" "env INFINITY_TERMINAL_SHELL=/usr/bin/infinity-install infinity-terminal" "infinity-installer"
+  write_desktop_entry "Install Infinity OS" "Install Infinity OS to a disk (partitions, user, password, sudo)" "/usr/bin/infinity-install-gui" "infinity-installer"
   mkdir -p "${ROOTFS}/usr/share/icons/hicolor/scalable/apps"
   cat > "${ROOTFS}/usr/share/icons/hicolor/scalable/apps/infinity-installer.svg" <<'SVGEOF'
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
@@ -1208,6 +1252,9 @@ SVGEOF
     "${ROOTFS}/usr/bin/infinity-session-gate"
   # Disk installer (TUI, started from the desktop icon inside Infinity Terminal).
   install -Dm0755 "${RUST_DIR}/desktop/infinity-install.sh" "${ROOTFS}/usr/bin/infinity-install"
+  # GUI launcher + target setup script (Calamares shellprocess runs infinity-setup in chroot).
+  install -Dm0755 "${RUST_DIR}/desktop/infinity-install-gui.sh" "${ROOTFS}/usr/bin/infinity-install-gui"
+  install -Dm0755 "${RUST_DIR}/desktop/infinity-setup.sh" "${ROOTFS}/usr/lib/infinity/infinity-setup"
 
   # Infinity Notepad — Rust/iced GUI text editor built from source; the
   # launcher execs it directly (no terminal, no Helix runtime).
@@ -1520,11 +1567,41 @@ fetch_limine() {
   [ -x "${LIMINE_DIR}/limine" ] || make -C "${LIMINE_DIR}" >/dev/null
 }
 
+# GUI installer config; launcher is a separate slice.
+install_calamares_config() {
+  local src="${ROOT_DIR}/installer/calamares"
+  local dest="${ROOTFS}/etc/calamares"
+  [ -f "${src}/settings.conf" ] || die "Calamares config missing: ${src}/settings.conf"
+  [ -x "${ROOTFS}/usr/bin/calamares" ] ||
+    die "calamares missing from rootfs (cached rootfs predates it? rerun with SKIP_ROOTFS=0)"
+  rm -rf "${dest}"
+  mkdir -p "${dest}"
+  cp -a "${src}/." "${dest}/"
+  [ -f "${RUST_DIR}/crates/infinity-desktop/assets/infinity-terminal.png" ] ||
+    die "Calamares logo asset missing (infinity-terminal.png)"
+  [ -f "${RUST_DIR}/crates/infinity-desktop/assets/wallpapers/bloom.png" ] ||
+    die "Calamares welcome asset missing (wallpapers/bloom.png)"
+  install -Dm0644 "${RUST_DIR}/crates/infinity-desktop/assets/infinity-terminal.png" \
+    "${dest}/branding/infinity/logo.png"
+  install -Dm0644 "${RUST_DIR}/crates/infinity-desktop/assets/wallpapers/bloom.png" \
+    "${dest}/branding/infinity/welcome.png"
+  chmod 0755 "${dest}"/scripts/*.sh
+  if grep -q displaymanager "${dest}/settings.conf"; then
+    die "displaymanager module must not be in Calamares settings.conf (no display manager in Infinity OS)"
+  fi
+  chroot "${ROOTFS}" groupadd -f plugdev >/dev/null 2>&1 || true
+  chroot "${ROOTFS}" groupadd -f netdev >/dev/null 2>&1 || true
+  log "Calamares installer config installed (/etc/calamares)"
+}
+
 build_iso() {
   unmount_rootfs
   assert_no_rootfs_mounts
+  write_package_manifest
   rm -rf "${ISO_ROOT}"
   mkdir -p "${ISO_ROOT}/boot/limine" "${ISO_ROOT}/EFI/BOOT" "${ISO_ROOT}/LiveOS"
+  mkdir -p "${ISO_ROOT}/etc/infinity"
+  cp "${ROOTFS}/etc/infinity/package-manifest.txt" "${ISO_ROOT}/etc/infinity/package-manifest.txt"
 
   local kernel
   kernel="$(ls -1 "${ROOTFS}"/boot/vmlinuz-* | head -n1)"
@@ -1579,6 +1656,7 @@ main() {
   install_kernel
   install_apps
   configure_rootfs
+  install_calamares_config
   build_iso
   log "qemu: qemu-system-x86_64 -enable-kvm -m 4G -bios /usr/share/ovmf/OVMF.fd -cdrom ${ISO_NAME}"
   log "usb:  sudo dd if=${ISO_NAME} of=/dev/sdX bs=4M status=progress oflag=sync"

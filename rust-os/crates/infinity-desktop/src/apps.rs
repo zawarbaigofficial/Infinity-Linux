@@ -352,8 +352,7 @@ pub fn launch_external(id: AppId) -> bool {
             spawn_detached(&mut c, "Settings")
         }
         AppId::Installer => {
-            let mut c = Command::new("infinity-terminal");
-            c.env("INFINITY_TERMINAL_SHELL", "/usr/bin/infinity-install");
+            let mut c = Command::new("/usr/bin/infinity-install-gui");
             spawn_detached(&mut c, "Install Infinity OS")
         }
         AppId::Screenshot => {
