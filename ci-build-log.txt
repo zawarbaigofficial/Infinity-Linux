@@ -68,15 +68,15 @@
 + build_rust
 + '[' 1 = 1 ']'
 + log 'reusing rust-os/target/release'
-+ printf '\033[1;36m[infinity-build %4ds]\033[0m %s\n' 1 'reusing rust-os/target/release'
-[1;36m[infinity-build    1s][0m reusing rust-os/target/release
++ printf '\033[1;36m[infinity-build %4ds]\033[0m %s\n' 0 'reusing rust-os/target/release'
+[1;36m[infinity-build    0s][0m reusing rust-os/target/release
 + return
 + bootstrap_rootfs
 + '[' resolute = resolute ']'
 + '[' 0 = 1 ']'
 + log 'bootstrapping Ubuntu Base 26.04.1'
-+ printf '\033[1;36m[infinity-build %4ds]\033[0m %s\n' 1 'bootstrapping Ubuntu Base 26.04.1'
-[1;36m[infinity-build    1s][0m bootstrapping Ubuntu Base 26.04.1
++ printf '\033[1;36m[infinity-build %4ds]\033[0m %s\n' 0 'bootstrapping Ubuntu Base 26.04.1'
+[1;36m[infinity-build    0s][0m bootstrapping Ubuntu Base 26.04.1
 + assert_no_rootfs_mounts
 + local fs
 + for fs in proc sys dev dev/pts
@@ -95,12 +95,12 @@
 + mkdir -p /home/runner/work/Infinity-OS/Infinity-OS/build/cache
 + '[' -f /home/runner/work/Infinity-OS/Infinity-OS/build/cache/ubuntu-base-26.04.1-base-amd64.tar.gz ']'
 + log 'downloading Ubuntu Base tarball'
-+ printf '\033[1;36m[infinity-build %4ds]\033[0m %s\n' 1 'downloading Ubuntu Base tarball'
-[1;36m[infinity-build    1s][0m downloading Ubuntu Base tarball
++ printf '\033[1;36m[infinity-build %4ds]\033[0m %s\n' 0 'downloading Ubuntu Base tarball'
+[1;36m[infinity-build    0s][0m downloading Ubuntu Base tarball
 + curl -fL --retry 3 https://cdimage.ubuntu.com/ubuntu-base/releases/26.04/release/ubuntu-base-26.04.1-base-amd64.tar.gz -o /home/runner/work/Infinity-OS/Infinity-OS/build/cache/ubuntu-base-26.04.1-base-amd64.tar.gz.part
   % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current
                                  Dload  Upload   Total   Spent    Left  Speed
-  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0100 33.3M  100 33.3M    0     0  95.7M      0 --:--:-- --:--:-- --:--:-- 96.0M
+  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0100 33.3M  100 33.3M    0     0  93.8M      0 --:--:-- --:--:-- --:--:-- 94.1M
 + echo 'a496a960472ce474a59590b8987d3a1135d3cbef1991f3b1abe8cacfea8bf85a  /home/runner/work/Infinity-OS/Infinity-OS/build/cache/ubuntu-base-26.04.1-base-amd64.tar.gz.part'
 + sha256sum -c --strict
 /home/runner/work/Infinity-OS/Infinity-OS/build/cache/ubuntu-base-26.04.1-base-amd64.tar.gz.part: OK
@@ -108,8 +108,8 @@
 + rm -rf /home/runner/work/Infinity-OS/Infinity-OS/build/rootfs
 + mkdir -p /home/runner/work/Infinity-OS/Infinity-OS/build/rootfs
 + log 'extracting Ubuntu Base tarball'
-+ printf '\033[1;36m[infinity-build %4ds]\033[0m %s\n' 1 'extracting Ubuntu Base tarball'
-[1;36m[infinity-build    1s][0m extracting Ubuntu Base tarball
++ printf '\033[1;36m[infinity-build %4ds]\033[0m %s\n' 0 'extracting Ubuntu Base tarball'
+[1;36m[infinity-build    0s][0m extracting Ubuntu Base tarball
 + tar -xpf /home/runner/work/Infinity-OS/Infinity-OS/build/cache/ubuntu-base-26.04.1-base-amd64.tar.gz -C /home/runner/work/Infinity-OS/Infinity-OS/build/rootfs --numeric-owner
 + mkdir -p /home/runner/work/Infinity-OS/Infinity-OS/build/rootfs/proc /home/runner/work/Infinity-OS/Infinity-OS/build/rootfs/sys /home/runner/work/Infinity-OS/Infinity-OS/build/rootfs/dev /home/runner/work/Infinity-OS/Infinity-OS/build/rootfs/run /home/runner/work/Infinity-OS/Infinity-OS/build/rootfs/tmp /home/runner/work/Infinity-OS/Infinity-OS/build/rootfs/media /home/runner/work/Infinity-OS/Infinity-OS/build/rootfs/mnt /home/runner/work/Infinity-OS/Infinity-OS/build/rootfs/root /home/runner/work/Infinity-OS/Infinity-OS/build/rootfs/etc/infinity /home/runner/work/Infinity-OS/Infinity-OS/build/rootfs/opt
 + chmod 1777 /home/runner/work/Infinity-OS/Infinity-OS/build/rootfs/tmp
@@ -117,8 +117,18 @@
 + printf 'nameserver 1.1.1.1\nnameserver 8.8.8.8\n'
 + printf 'Infinitylinux\n'
 + printf '127.0.0.1 localhost\n127.0.1.1 Infinitylinux\n::1 localhost ip6-localhost ip6-loopback\n'
++ seed_ca_certificates
++ '[' -s /home/runner/work/Infinity-OS/Infinity-OS/build/rootfs/etc/ssl/certs/ca-certificates.crt ']'
++ '[' -f /etc/ssl/certs/ca-certificates.crt ']'
++ mkdir -p /home/runner/work/Infinity-OS/Infinity-OS/build/rootfs/etc/ssl/certs
++ install -m 0644 /etc/ssl/certs/ca-certificates.crt /home/runner/work/Infinity-OS/Infinity-OS/build/rootfs/etc/ssl/certs/ca-certificates.crt
++ log 'seeded host CA bundle into the rootfs for apt https'
++ printf '\033[1;36m[infinity-build %4ds]\033[0m %s\n' 1 'seeded host CA bundle into the rootfs for apt https'
+[1;36m[infinity-build    1s][0m seeded host CA bundle into the rootfs for apt https
++ return 0
 + write_apt_sources
 + local suite=resolute
++ local scheme=https
 + local security=https://security.ubuntu.com/ubuntu/
 + mkdir -p /home/runner/work/Infinity-OS/Infinity-OS/build/rootfs/etc/apt/sources.list.d
 + rm -f /home/runner/work/Infinity-OS/Infinity-OS/build/rootfs/etc/apt/sources.list
@@ -126,8 +136,8 @@
 + '[' -f /usr/share/keyrings/ubuntu-archive-keyring.gpg ']'
 + '[' '!' -f /home/runner/work/Infinity-OS/Infinity-OS/build/rootfs/usr/share/keyrings/ubuntu-archive-keyring.gpg ']'
 + log 'APT sources linked to Ubuntu resolute (resolute-updates, resolute-security)'
-+ printf '\033[1;36m[infinity-build %4ds]\033[0m %s\n' 2 'APT sources linked to Ubuntu resolute (resolute-updates, resolute-security)'
-[1;36m[infinity-build    2s][0m APT sources linked to Ubuntu resolute (resolute-updates, resolute-security)
++ printf '\033[1;36m[infinity-build %4ds]\033[0m %s\n' 1 'APT sources linked to Ubuntu resolute (resolute-updates, resolute-security)'
+[1;36m[infinity-build    1s][0m APT sources linked to Ubuntu resolute (resolute-updates, resolute-security)
 + mount_rootfs
 + for fs in proc sys dev dev/pts
 + mkdir -p /home/runner/work/Infinity-OS/Infinity-OS/build/rootfs/proc
@@ -148,13 +158,17 @@
 + install_rootfs_packages
 + '[' 0 = 1 ']'
 + log 'installing Ubuntu runtime packages inside the resolute rootfs'
-+ printf '\033[1;36m[infinity-build %4ds]\033[0m %s\n' 2 'installing Ubuntu runtime packages inside the resolute rootfs'
-[1;36m[infinity-build    2s][0m installing Ubuntu runtime packages inside the resolute rootfs
++ printf '\033[1;36m[infinity-build %4ds]\033[0m %s\n' 1 'installing Ubuntu runtime packages inside the resolute rootfs'
+[1;36m[infinity-build    1s][0m installing Ubuntu runtime packages inside the resolute rootfs
 + mkdir -p /home/runner/work/Infinity-OS/Infinity-OS/build/rootfs/usr/sbin /home/runner/work/Infinity-OS/Infinity-OS/build/rootfs/etc/infinity
 + printf '#!/bin/sh\nexit 101\n'
 + chmod 0755 /home/runner/work/Infinity-OS/Infinity-OS/build/rootfs/usr/sbin/policy-rc.d
++ seed_ca_certificates
++ '[' -s /home/runner/work/Infinity-OS/Infinity-OS/build/rootfs/etc/ssl/certs/ca-certificates.crt ']'
++ return 0
 + write_apt_sources
 + local suite=resolute
++ local scheme=https
 + local security=https://security.ubuntu.com/ubuntu/
 + mkdir -p /home/runner/work/Infinity-OS/Infinity-OS/build/rootfs/etc/apt/sources.list.d
 + rm -f /home/runner/work/Infinity-OS/Infinity-OS/build/rootfs/etc/apt/sources.list
@@ -162,13 +176,13 @@
 + '[' -f /usr/share/keyrings/ubuntu-archive-keyring.gpg ']'
 + '[' '!' -f /home/runner/work/Infinity-OS/Infinity-OS/build/rootfs/usr/share/keyrings/ubuntu-archive-keyring.gpg ']'
 + log 'APT sources linked to Ubuntu resolute (resolute-updates, resolute-security)'
-+ printf '\033[1;36m[infinity-build %4ds]\033[0m %s\n' 2 'APT sources linked to Ubuntu resolute (resolute-updates, resolute-security)'
-[1;36m[infinity-build    2s][0m APT sources linked to Ubuntu resolute (resolute-updates, resolute-security)
++ printf '\033[1;36m[infinity-build %4ds]\033[0m %s\n' 1 'APT sources linked to Ubuntu resolute (resolute-updates, resolute-security)'
+[1;36m[infinity-build    1s][0m APT sources linked to Ubuntu resolute (resolute-updates, resolute-security)
 + chroot /home/runner/work/Infinity-OS/Infinity-OS/build/rootfs env DEBIAN_FRONTEND=noninteractive apt-get update -qq
-W: Failed to fetch https://archive.ubuntu.com/ubuntu/dists/resolute/InRelease  SSL connection failed: error:0A000086:SSL routines::certificate verify failed / Success [IP: 185.125.190.83 443]
-W: Failed to fetch https://archive.ubuntu.com/ubuntu/dists/resolute-updates/InRelease  SSL connection failed: error:0A000086:SSL routines::certificate verify failed / Success [IP: 91.189.90.11 443]
-W: Failed to fetch https://archive.ubuntu.com/ubuntu/dists/resolute-backports/InRelease  SSL connection failed: error:0A000086:SSL routines::certificate verify failed / Success [IP: 185.125.190.81 443]
-W: Failed to fetch https://security.ubuntu.com/ubuntu/dists/resolute-security/InRelease  SSL connection failed: error:0A000086:SSL routines::certificate verify failed / Success [IP: 91.189.92.24 443]
+W: Failed to fetch https://archive.ubuntu.com/ubuntu/dists/resolute/InRelease  SSL connection failed: error:0A000086:SSL routines::certificate verify failed / Success [IP: 185.125.190.82 443]
+W: Failed to fetch https://archive.ubuntu.com/ubuntu/dists/resolute-updates/InRelease  SSL connection failed: error:0A000086:SSL routines::certificate verify failed / Success [IP: 185.125.190.83 443]
+W: Failed to fetch https://archive.ubuntu.com/ubuntu/dists/resolute-backports/InRelease  SSL connection failed: error:0A000086:SSL routines::certificate verify failed / Success [IP: 185.125.190.83 443]
+W: Failed to fetch https://security.ubuntu.com/ubuntu/dists/resolute-security/InRelease  SSL connection failed: error:0A000086:SSL routines::certificate verify failed / Success [IP: 91.189.92.22 443]
 W: Some index files failed to download. They have been ignored, or old ones used instead.
 + chroot /home/runner/work/Infinity-OS/Infinity-OS/build/rootfs env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends sudo ufw grim xwayland network-manager wpasupplicant dbus wl-clipboard curl ca-certificates rfkill iw pciutils usbutils tzdata fonts-dejavu-core libpam0g libpam-runtime libpam-modules whiptail rsync udev xdg-desktop-portal xdg-desktop-portal-wlr upower brightnessctl wireless-regdb bash-completion nano gdisk parted dosfstools fdisk efibootmgr initramfs-tools grub-common grub2-common grub-efi-amd64-bin grub-pc-bin
 Reading package lists...
