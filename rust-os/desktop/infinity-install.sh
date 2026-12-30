@@ -58,6 +58,7 @@ if ! flock -n 9; then
   echo "Another Infinity OS installer is already running."
   exit 1
 fi
+SWAP_ENABLED=0
 log() { printf '[infinity-install] %s\n' "$*" >> "$LOG"; }
 
 if ! command -v whiptail >/dev/null 2>&1; then
@@ -104,14 +105,31 @@ part_name() {
 cleanup() {
   set +e
   sync
-  for d in run sys proc dev/pts dev; do
-    umount -l "$TARGET/$d" 2>/dev/null
-  done
-  umount "$TARGET/boot/efi" 2>/dev/null
-  umount "$TARGET" 2>/dev/null
-  rmdir "$TARGET" 2>/dev/null
+  if [ -n "${TARGET:-}" ] && [ -d "${TARGET:-}" ]; then
+    for d in run sys proc dev/pts dev; do
+      umount -l "${TARGET:-}/$d" 2>/dev/null
+    done
+    umount "${TARGET:-}/boot/efi" 2>/dev/null
+    umount "${TARGET:-}" 2>/dev/null
+    sync
+    sleep 1
+    umount "${TARGET:-}/boot/efi" 2>/dev/null
+    umount "${TARGET:-}" 2>/dev/null
+    sync
+    umount -l "${TARGET:-}/boot/efi" 2>/dev/null
+    umount -l "${TARGET:-}" 2>/dev/null
+    if [ -n "${SWAP:-}" ] && [ "${SWAP_ENABLED:-0}" = 1 ]; then
+      swapoff "${SWAP:-}" 2>/dev/null
+    fi
+    if ! grep -q " ${TARGET:-} " /proc/mounts 2>/dev/null; then
+      rmdir "${TARGET:-}" 2>/dev/null
+    fi
+  fi
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
 
 # --- welcome ---------------------------------------------------------------
 
@@ -382,7 +400,9 @@ else
     if ask_yes "Format $SWAP as swap?" 11 76; then
       mkswap -L InfinitySwap "$SWAP" >>"$LOG" 2>&1 || die "Could not format swap $SWAP."
     fi
-    swapon "$SWAP" >>"$LOG" 2>&1 || true
+    if swapon "$SWAP" >>"$LOG" 2>&1; then
+      SWAP_ENABLED=1
+    fi
   fi
 fi
 
@@ -395,10 +415,18 @@ if [ -n "$ESP" ]; then
 fi
 
 whiptail --title "Infinity OS Installer" --infobox "Copying Infinity OS to $ROOT ...\nThis takes a few minutes." 8 76
-rsync -aHAX --delete \
+if ! rsync -aHAX --delete \
   --exclude=/proc/* --exclude=/sys/* --exclude=/dev/* --exclude=/run/* \
   --exclude=/tmp/* --exclude=/mnt/* --exclude=/media/* --exclude=/lost+found \
-  /mnt/live-ro/ "$TARGET/" >>"$LOG" 2>&1 || die "Copying the system failed. See $LOG."
+  /mnt/live-ro/ "$TARGET/" >>"$LOG" 2>&1; then
+  log "rsync failed, retrying once..."
+  if ! rsync -aHAX --delete \
+    --exclude=/proc/* --exclude=/sys/* --exclude=/dev/* --exclude=/run/* \
+    --exclude=/tmp/* --exclude=/mnt/* --exclude=/media/* --exclude=/lost+found \
+    /mnt/live-ro/ "$TARGET/" >>"$LOG" 2>&1; then
+    die "Copying the system failed after retry. See $LOG."
+  fi
+fi
 log "system copied"
 
 # --- chroot bind mounts ----------------------------------------------------
@@ -417,11 +445,19 @@ UUID_ROOT="$(blkid -s UUID -o value "$ROOT")"
   printf 'UUID=%s / ext4 defaults,noatime 0 1\n' "$UUID_ROOT"
   if [ -n "$ESP" ]; then
     UUID_ESP="$(blkid -s UUID -o value "$ESP")"
-    [ -n "$UUID_ESP" ] && printf 'UUID=%s /boot/efi vfat umask=0077 0 1\n' "$UUID_ESP"
+    if [ -n "$UUID_ESP" ]; then
+      printf 'UUID=%s /boot/efi vfat umask=0077 0 1\n' "$UUID_ESP"
+    else
+      die "ESP partition $ESP has no UUID; cannot write /boot/efi to fstab."
+    fi
   fi
   if [ -n "$SWAP" ]; then
     UUID_SWAP="$(blkid -s UUID -o value "$SWAP")"
-    [ -n "$UUID_SWAP" ] && printf 'UUID=%s none swap sw 0 0\n' "$UUID_SWAP"
+    if [ -n "$UUID_SWAP" ]; then
+      printf 'UUID=%s none swap sw 0 0\n' "$UUID_SWAP"
+    else
+      log "WARNING: swap partition $SWAP has no UUID; omitting from fstab (swap is non-critical)."
+    fi
   fi
 } > "$TARGET/etc/fstab"
 log "fstab written"
@@ -637,7 +673,24 @@ else
   chroot "$TARGET" grub-install --target=i386-pc --recheck "$DISK" >>"$LOG" 2>&1 || die "GRUB BIOS install failed. See $LOG."
 fi
 chroot "$TARGET" grub-mkconfig -o /boot/grub/grub.cfg >>"$LOG" 2>&1 || die "grub-mkconfig failed. See $LOG."
-log "GRUB installed"
+
+# Verify boot files before declaring success
+if [ ! -s "$TARGET/boot/grub/grub.cfg" ]; then
+  die "grub.cfg is missing or empty; install is incomplete/not bootable yet. Re-running the installer is safe."
+fi
+vmlinuz_found=0
+for f in "$TARGET/boot"/vmlinuz-*; do
+  [ -s "$f" ] && vmlinuz_found=1 && break
+done
+initrd_found=0
+for f in "$TARGET/boot"/initrd.img-* "$TARGET/boot"/initramfs-*; do
+  [ -s "$f" ] && initrd_found=1 && break
+done
+if [ "$vmlinuz_found" -eq 0 ] || [ "$initrd_found" -eq 0 ]; then
+  die "Kernel or initrd missing in $TARGET/boot; install is incomplete/not bootable yet. Re-running the installer is safe."
+fi
+
+log "GRUB installed and boot files verified"
 
 sync
 msg "Infinity OS is installed.\n\nUser: $USER_VAL\nComputer name: $HOST_VAL\nRoot partition: $ROOT\nBootloader: GRUB ($([ "$UEFI" = 1 ] && echo UEFI || echo BIOS))\n\nRemove the USB stick and restart the computer. Log in as $USER_VAL@$HOST_VAL.\n\nFull log: $LOG" 18

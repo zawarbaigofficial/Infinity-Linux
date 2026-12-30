@@ -167,8 +167,8 @@ mount -t devtmpfs devtmpfs /dev 2>/dev/null || true
 mkdir -p /dev/pts /dev/shm /run /tmp
 chmod 1777 /tmp 2>/dev/null || true
 mount -t devpts devpts /dev/pts 2>/dev/null || true
-mount -t tmpfs tmpfs /dev/shm 2>/dev/null || true
-mount -t tmpfs tmpfs /run 2>/dev/null || true
+mount -t tmpfs -o size=256m tmpfs /dev/shm 2>/dev/null || true
+mount -t tmpfs -o size=128m tmpfs /run 2>/dev/null || true
 
 # Keep the init stream and the rescue shell on the real laptop screen.
 if [ -c /dev/tty0 ]; then
@@ -376,7 +376,8 @@ if ! mount -t squashfs -o ro,loop "$IMAGE_FILE" /mnt/ro 2>/dev/null; then
 fi
 
 # tmpfs overlay: all writes stay in RAM, the boot medium is never touched.
-mount -t tmpfs -o size=75% tmpfs /mnt/rw || die "cannot create RAM overlay"
+# 60% cap (was 75%): on 3.2GB RAM leave room for apps + zram swap.
+mount -t tmpfs -o size=60% tmpfs /mnt/rw || die "cannot create RAM overlay"
 mkdir -p /mnt/rw/upper /mnt/rw/work
 mount -t overlay overlay \
   -o lowerdir=/mnt/ro,upperdir=/mnt/rw/upper,workdir=/mnt/rw/work /newroot || \

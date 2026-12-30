@@ -224,8 +224,9 @@ pub fn parse_saved_profiles(text: &str) -> Vec<String> {
 }
 
 fn delete_wifi_profiles(ssid: &str) -> usize {
-    let output = Command::new("nmcli")
-        .args(["-t", "-f", "NAME,TYPE", "connection", "show"])
+    let output = Command::new("timeout")
+        .args(["10", "nmcli", "-t", "-f", "NAME,TYPE", "connection", "show"])
+        .env("LC_ALL", "C")
         .output();
     if let Ok(out) = output {
         if out.status.success() {
@@ -234,8 +235,9 @@ fn delete_wifi_profiles(ssid: &str) -> usize {
             let mut count = 0;
             for profile in profiles {
                 if profile == ssid {
-                    let del = Command::new("nmcli")
-                        .args(["connection", "delete", "id", &profile])
+                    let del = Command::new("timeout")
+                        .args(["10", "nmcli", "connection", "delete", "id", &profile])
+                        .env("LC_ALL", "C")
                         .output();
                     if del.map_or(false, |d| d.status.success()) {
                         count += 1;
@@ -422,9 +424,12 @@ pub fn set_wifi_enabled(on: bool) -> Result<String, String> {
 }
 
 pub fn enable_wifi() -> Result<String, String> {
-    let _ = Command::new("rfkill").args(["unblock", "wifi"]).output();
-    let _ = Command::new("nmcli")
-        .args(["radio", "wifi", "on"])
+    let _ = Command::new("timeout")
+        .args(["5", "rfkill", "unblock", "wifi"])
+        .output();
+    let _ = Command::new("timeout")
+        .args(["5", "nmcli", "radio", "wifi", "on"])
+        .env("LC_ALL", "C")
         .output();
     std::thread::sleep(std::time::Duration::from_millis(1200));
     let rescan = Command::new("timeout")
@@ -549,10 +554,13 @@ pub fn connect(ssid: &str, password: Option<&str>) -> Result<String, String> {
         match connect_once(ssid, None) {
             Ok(msg) => Ok(msg),
             Err(err) => {
-                // Saved secret was wrong/stale: remove it so the next
-                // attempt prompts for a fresh password instead of failing
-                // the same way forever.
-                if delete_wifi_profiles(ssid) > 0 {
+                // Only delete saved profile on auth/secrets failure.
+                // Transient DHCP/signal failures should not destroy the saved password.
+                let is_auth_failure = err.contains("Secrets were required")
+                    || err.contains("secrets")
+                    || err.contains("Password required or incorrect")
+                    || err.contains("802.1X");
+                if is_auth_failure && delete_wifi_profiles(ssid) > 0 {
                     Err(format!("{err} (Saved profile removed; please enter password)"))
                 } else {
                     Err(err)
@@ -568,9 +576,9 @@ pub fn connect_enterprise(ssid: &str, identity: &str, password: &str) -> Result<
     }
     let _ = delete_wifi_profiles(ssid);
     let profile_name = ssid.to_string();
-    let add_cmd = Command::new("nmcli")
+    let add_cmd = Command::new("timeout")
         .args([
-            "connection", "add", "type", "wifi",
+            "15", "nmcli", "connection", "add", "type", "wifi",
             "con-name", &profile_name,
             "ssid", ssid,
             "wifi-sec.key-mgmt", "wpa-eap",
@@ -578,6 +586,7 @@ pub fn connect_enterprise(ssid: &str, identity: &str, password: &str) -> Result<
             "802-1x.phase2-auth", "mschapv2",
             "802-1x.identity", identity,
         ])
+        .env("LC_ALL", "C")
         .output()
         .map_err(|e| format!("Failed to create profile: {e}"))?;
     if !add_cmd.status.success() {

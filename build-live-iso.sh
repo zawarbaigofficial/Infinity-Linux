@@ -1644,12 +1644,13 @@ install_calamares_config() {
       die "${cal_bin} missing from rootfs (cached rootfs predates it? rerun with SKIP_ROOTFS=0)"
   done
   cal_found=0
-  for cal_plugin in "${ROOTFS}"/usr/lib/x86_64-linux-gnu/qt6/plugins/platforms/libqwayland*.so; do
+  for cal_plugin in "${ROOTFS}"/usr/lib/x86_64-linux-gnu/qt6/plugins/platforms/libqwayland-generic.so "${ROOTFS}"/usr/lib/x86_64-linux-gnu/qt6/plugins/platforms/libqwayland-egl.so; do
     [ -e "${cal_plugin}" ] && cal_found=1 && break
   done
   [ "${cal_found}" = 1 ] ||
-    die "Qt Wayland platform plugin (qt6-wayland) missing from rootfs (rerun with SKIP_ROOTFS=0)"
-  cal_found=0
+    die "Qt Wayland platform plugins (libqwayland-generic.so or libqwayland-egl.so) missing from rootfs (rerun with SKIP_ROOTFS=0)"
+  chroot "${ROOTFS}" dpkg-query -W -f='${Status}' qt6-wayland 2>/dev/null | grep -q 'install ok installed' ||
+    die "qt6-wayland package is not installed in the rootfs chroot"  cal_found=0
   for cal_plugin in "${ROOTFS}"/usr/lib/x86_64-linux-gnu/qt6/plugins/iconengines/libqsvgicon*.so; do
     [ -e "${cal_plugin}" ] && cal_found=1 && break
   done

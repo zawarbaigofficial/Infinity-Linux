@@ -868,11 +868,15 @@ fn run_power(mode: &str) {
     if direct.map(|s| s.success()).unwrap_or(false) {
         return;
     }
-    let _ = Command::new("/usr/bin/sudo")
+    let sudo = Command::new("/usr/bin/sudo")
         .args(["-n", "/usr/bin/infinity-power", mode])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
+    if sudo.map(|s| s.success()).unwrap_or(false) {
+        return;
+    }
+    crate::log(&format!("power {} failed (direct and sudo -n both failed)", mode));
 }
 
 /// Pixel size that gives a sharp texture for a logical icon rectangle.

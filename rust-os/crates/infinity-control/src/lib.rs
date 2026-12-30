@@ -381,31 +381,40 @@ pub fn package_installed(pkg: &str) -> bool {
 /// apt-get directly, so go through sudo instead of failing on the dpkg lock.
 pub fn apt_command(args: &[&str]) -> String {
     let is_root = unsafe { libc::getuid() } == 0;
-    let output = if is_root {
-        Command::new("/usr/bin/apt-get")
-            .args(args)
-            .env("DEBIAN_FRONTEND", "noninteractive")
-            .env("APT_LISTCHANGES_FRONTEND", "none")
-            .output()
+    let mut cmd = Command::new("/usr/bin/timeout");
+    cmd.arg("900");
+    if is_root {
+        cmd.arg("/usr/bin/apt-get");
     } else {
-        Command::new("/usr/bin/sudo")
-            .arg("-n")
-            .arg("/usr/bin/apt-get")
-            .args(args)
-            .env("DEBIAN_FRONTEND", "noninteractive")
-            .env("APT_LISTCHANGES_FRONTEND", "none")
-            .output()
-    };
+        cmd.arg("/usr/bin/sudo").arg("-n").arg("/usr/bin/apt-get");
+    }
+    cmd.args(args)
+        .env("DEBIAN_FRONTEND", "noninteractive")
+        .env("APT_LISTCHANGES_FRONTEND", "none");
+    let output = cmd.output();
     match output {
         Ok(out) => {
             let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
             text.push_str(&String::from_utf8_lossy(&out.stderr));
-            if text.trim().is_empty() && !out.status.success() {
-                text = format!(
-                    "apt-get failed ({}); on an installed system, run `sudo apt {}` in Infinity Terminal",
-                    out.status,
-                    args.join(" ")
-                );
+            if !out.status.success() {
+                let code = out.status.code().unwrap_or(-1);
+                let hint = if code == 124 {
+                    " (timed out after 15 minutes)".to_string()
+                } else if text.contains("Could not get lock") || text.contains("dpkg frontend lock") {
+                    " (another package manager is running; wait and retry)".to_string()
+                } else if text.contains("Temporary failure resolving") || text.contains("Failed to fetch") {
+                    " (network error; check your connection)".to_string()
+                } else {
+                    String::new()
+                };
+                if text.trim().is_empty() {
+                    text = format!(
+                        "apt-get failed with status {}{}; on an installed system, run `sudo apt {}` in Infinity Terminal",
+                        code, hint, args.join(" ")
+                    );
+                } else {
+                    text.push_str(&format!("\napt-get failed with status {}{}", code, hint));
+                }
             }
             text
         }

@@ -115,6 +115,15 @@ Rules:
 
 ## Work log
 
+### 2026-12-30 — Services-robust session merge + Calamares Wayland segfault fix
+- **Agent:** InfinityLinuxManager subagent (code ONLY by free agents: Gemini gemini-3.5-flash-lite + OpenRouter nvidia/nemotron-3-ultra-550b-a55b:free, 46,201 tokens total incl. one empty reasoning-burned call, $0; tasked/reviewed/tested by subagent, NOT pushed)
+- **Commit:** pending (snapshot push by parent)
+- **Changed:** (1) Merged services-robust `infinity-session.sh` diff (was the one conflicting file) into the session-robust script, preserving cap_log/watchdog: NM per-restart rfkill/radio waiter + backoff reset after >=60s run, polkitd/packagekitd supervised backoff (+--disable-timer, missing warnings), udisksd exponential backoff, gvfs monitor/gvfsd supervised, flatpak Flathub remote-add retry 12x30s; cap_log added before each newly supervised daemon. (2) Calamares segfault (QEMU 21b574f: absolute WAYLAND_DISPLAY=/run/user/1000/wayland-0, then xcb 'Cannot open display :0', MESA-EGL/ZINK fail, os-prober 3.5min timeout): launcher now exports WAYLAND_DISPLAY as relative basename + XDG_RUNTIME_DIR=dirname for all discovery paths (Qt wayland plugin resolves relative name under runtime dir; 0700 uid1000 dir never chmodded, root traverses), unsets DISPLAY/XAUTHORITY on Wayland (no xcb fallback), QT_QPA_PLATFORM=wayland exact, software rendering (LIBGL_ALWAYS_SOFTWARE/QT_QUICK_BACKEND/QSG_RHI_BACKEND/QT_OPENGL=software, llvmpipe), C.UTF-8 locale fallback, Qt Wayland plugin preflight (libqwayland-generic/egl.so; missing -> log + exit 78/TUI fallback, PLUGIN= in DEBUG). grubcfg GRUB_DISABLE_OS_PROBER=true (dual-boot detection sacrificed); partition.conf comment only (no os-prober key in that module). Build assert tightened to exact plugin .so names + dpkg-query qt6-wayland installed.
+- **Files:** `rust-os/desktop/infinity-session.sh`, `rust-os/desktop/infinity-install-gui.sh`, `installer/calamares/modules/grubcfg.conf`, `installer/calamares/modules/partition.conf`, `build-live-iso.sh`, `WORKING.md`
+- **Checked:** `sh -n`+`bash -n` session + launcher, `bash -n build-live-iso.sh` (bash script; sh -n fails pre-existing), YAML parse grubcfg+partition
+- **Not checked:** ISO build/CI/QEMU Calamares window + install retest, real hardware Wi-Fi/mount/polkit supervision runtime
+- **Next:** snapshot push, CI, download ISO, QEMU: Calamares window must appear (DEBUG WAYLAND_DISPLAY=wayland-0 relative, PLUGIN path set), full install + reboot; then hardware
+
 ### 2026-12-30 — Calamares display fix round: package/plugin asserts
 - **Agent:** InfinityLinuxManager subagent (code by free Gemini gemini-3.5-flash-lite, 3207 tokens; reviewed/applied/tested by subagent, not pushed; launcher display-env fix owned by a parallel agent)
 - **Commit:** pending

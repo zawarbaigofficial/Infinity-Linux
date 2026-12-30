@@ -62,24 +62,24 @@ fn ensure_dir(path: &str) {
 }
 
 fn mount_pseudo_filesystems(splash_enabled: bool) {
-    let mounts: &[(&str, &str, &str, MsFlags)] = &[
-        ("proc", "/proc", "proc", MsFlags::MS_NOSUID | MsFlags::MS_NODEV | MsFlags::MS_NOEXEC),
-        ("sysfs", "/sys", "sysfs", MsFlags::MS_NOSUID | MsFlags::MS_NODEV | MsFlags::MS_NOEXEC),
-        ("devtmpfs", "/dev", "devtmpfs", MsFlags::MS_NOSUID),
-        ("devpts", "/dev/pts", "devpts", MsFlags::MS_NOSUID | MsFlags::MS_NOEXEC),
-        ("tmpfs", "/dev/shm", "tmpfs", MsFlags::MS_NOSUID | MsFlags::MS_NODEV),
-        ("tmpfs", "/run", "tmpfs", MsFlags::MS_NOSUID | MsFlags::MS_NODEV),
-        ("tmpfs", "/tmp", "tmpfs", MsFlags::MS_NOSUID | MsFlags::MS_NODEV),
+    let mounts: &[(&str, &str, &str, MsFlags, Option<&str>)] = &[
+        ("proc", "/proc", "proc", MsFlags::MS_NOSUID | MsFlags::MS_NODEV | MsFlags::MS_NOEXEC, None),
+        ("sysfs", "/sys", "sysfs", MsFlags::MS_NOSUID | MsFlags::MS_NODEV | MsFlags::MS_NOEXEC, None),
+        ("devtmpfs", "/dev", "devtmpfs", MsFlags::MS_NOSUID, None),
+        ("devpts", "/dev/pts", "devpts", MsFlags::MS_NOSUID | MsFlags::MS_NOEXEC, None),
+        ("tmpfs", "/dev/shm", "tmpfs", MsFlags::MS_NOSUID | MsFlags::MS_NODEV, Some("size=256m")),
+        ("tmpfs", "/run", "tmpfs", MsFlags::MS_NOSUID | MsFlags::MS_NODEV, Some("size=128m")),
+        ("tmpfs", "/tmp", "tmpfs", MsFlags::MS_NOSUID | MsFlags::MS_NODEV, Some("size=512m")),
     ];
 
-    for (src, target, fstype, flags) in mounts {
+    for (src, target, fstype, flags, data) in mounts {
         ensure_dir(target);
         // Never mount over an existing mount: remounting tmpfs on /run would
         // hide the initramfs boot log/splash pidfile across the handoff.
         if is_mounted(target) {
             continue;
         }
-        if let Err(err) = mount(Some(*src), *target, Some(*fstype), *flags, None::<&str>) {
+        if let Err(err) = mount(Some(*src), *target, Some(*fstype), *flags, *data) {
             log_line(
                 &format!("infinity-init: mount {} -> {} skipped/err: {}", src, target, err),
                 splash_enabled,
@@ -88,10 +88,78 @@ fn mount_pseudo_filesystems(splash_enabled: bool) {
     }
 }
 
-fn configure_zram_overlay() {
-    // Configure 1.8 GB LZ4 compressed RAM block for live USB copy-on-write storage
-    let _ = fs::write("/sys/block/zram0/comp_algorithm", "lz4\n");
-    let _ = fs::write("/sys/block/zram0/disksize", "1932735283\n");
+fn configure_zram_swap(splash_enabled: bool) {
+    if let Ok(swaps) = fs::read_to_string("/proc/swaps") {
+        if swaps.contains("/dev/zram0") {
+            return;
+        }
+    }
+    let disksize_str = fs::read_to_string("/sys/block/zram0/disksize").unwrap_or_default();
+    if disksize_str.trim() != "0" && !disksize_str.trim().is_empty() {
+        return;
+    }
+
+    let mut mem_total: u64 = 512 * 1024 * 1024;
+    if let Ok(meminfo) = fs::read_to_string("/proc/meminfo") {
+        for line in meminfo.lines() {
+            if line.starts_with("MemTotal:") {
+                let parts: Vec<&str> = line.split_whitespace().collect();
+                if parts.len() >= 2 {
+                    if let Ok(kb) = parts[1].parse::<u64>() {
+                        mem_total = kb * 1024;
+                    }
+                }
+            }
+        }
+    }
+
+    let mut size = mem_total / 2;
+    let max_size = 1536u64 * 1024 * 1024;
+    if size > max_size {
+        size = max_size;
+    }
+
+    let _ = fs::write("/sys/block/zram0/comp_algorithm", "lz4");
+    if let Err(e) = fs::write("/sys/block/zram0/disksize", format!("{}\n", size)) {
+        log_line(&format!("infinity-init: failed to set zram0 disksize: {}", e), splash_enabled);
+        return;
+    }
+
+    let bin_dir = if Path::new("/usr/sbin/mkswap").exists() {
+        "/usr/sbin"
+    } else if Path::new("/sbin/mkswap").exists() {
+        "/sbin"
+    } else {
+        log_line("infinity-init: mkswap not found for zram0", splash_enabled);
+        return;
+    };
+
+    let mkswap_path = format!("{}/mkswap", bin_dir);
+    let swapon_path = format!("{}/swapon", bin_dir);
+
+    let mkswap_res = Command::new(&mkswap_path).arg("/dev/zram0").status();
+    match mkswap_res {
+        Ok(status) if status.success() => {
+            let swapon_res = Command::new(&swapon_path).args(&["-p", "100", "/dev/zram0"]).status();
+            match swapon_res {
+                Ok(s) if s.success() => {
+                    log_line("infinity-init: zram0 swap configured and activated successfully", splash_enabled);
+                }
+                Ok(s) => {
+                    log_line(&format!("infinity-init: swapon /dev/zram0 failed with status {}", s), splash_enabled);
+                }
+                Err(e) => {
+                    log_line(&format!("infinity-init: failed to execute swapon: {}", e), splash_enabled);
+                }
+            }
+        }
+        Ok(s) => {
+            log_line(&format!("infinity-init: mkswap /dev/zram0 failed with status {}", s), splash_enabled);
+        }
+        Err(e) => {
+            log_line(&format!("infinity-init: failed to execute mkswap: {}", e), splash_enabled);
+        }
+    }
 }
 
 fn spawn_service(bin: &str, args: &[&str], splash_enabled: bool) -> Option<Child> {
@@ -125,13 +193,23 @@ fn spawn_service(bin: &str, args: &[&str], splash_enabled: bool) -> Option<Child
     }
 }
 
-fn reap_zombies() {
+fn reap_zombies(session_pid: Option<u32>) -> bool {
+    let mut session_reaped = false;
     loop {
         match waitpid(Pid::from_raw(-1), Some(WaitPidFlag::WNOHANG)) {
             Ok(nix::sys::wait::WaitStatus::StillAlive) | Err(_) => break,
-            Ok(_) => continue,
+            Ok(status) => {
+                let pid = status.pid().map(|p| p.as_raw() as u32);
+                if let Some(sp) = session_pid {
+                    if pid == Some(sp) {
+                        session_reaped = true;
+                    }
+                }
+                continue;
+            }
         }
     }
+    session_reaped
 }
 
 fn main() {
@@ -153,7 +231,7 @@ fn main() {
         "infinity-init 1.0.0-beta: starting x86_64 live environment",
         splash_enabled,
     );
-    configure_zram_overlay();
+    configure_zram_swap(splash_enabled);
 
     // Coldplug driver probe (modprobe by modalias for every PCI/USB/I2C/ACPI
     // device) runs in the background, in parallel inside udev-rs. The session
@@ -161,7 +239,10 @@ fn main() {
     // does not wait for the full probe.
     // Launch the desktop session FIRST so its splash starts animating
     // before udev-rs coldplug prints anything.
-    let _compositor = spawn_service("/usr/bin/infinity-session", &[], splash_enabled);
+    let mut session_child = spawn_service("/usr/bin/infinity-session", &[], splash_enabled);
+    let mut session_start = Instant::now();
+    let mut session_delay = Duration::from_secs(2);
+    let mut session_fails = 0u32;
 
     let _coldplug = spawn_service("/sbin/udev-rs", &["--coldplug"], splash_enabled);
 
@@ -176,9 +257,41 @@ fn main() {
         splash_enabled,
     );
 
-    // PID 1 zombie-reaping loop
+    // PID 1 session supervision + zombie-reaping loop: a dead session is
+    // restarted (backoff 2..60s) so a crash recovers to the login/desktop
+    // instead of a black screen; 5 quick exits stop the loop (console).
     loop {
-        reap_zombies();
+        let session_pid = session_child.as_ref().map(|c| c.id());
+        let reaped = reap_zombies(session_pid);
+        let mut exited = false;
+        if let Some(child) = session_child.as_mut() {
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    log_line(&format!("infinity-init: infinity-session exited ({})", status), splash_enabled);
+                    exited = true;
+                }
+                Ok(None) => { exited = reaped; }
+                Err(_) => { exited = true; }
+            }
+        }
+        if exited {
+            if session_start.elapsed().as_secs() >= 60 {
+                session_fails = 0;
+                session_delay = Duration::from_secs(2);
+            } else {
+                session_fails += 1;
+            }
+            if session_fails >= 5 {
+                log_line("infinity-init: infinity-session exited quickly 5 times; not restarting (console shell stays)", splash_enabled);
+                session_child = None;
+            } else {
+                log_line(&format!("infinity-init: restarting infinity-session in {:?} (quick exits {})", session_delay, session_fails), splash_enabled);
+                thread::sleep(session_delay);
+                session_delay = std::cmp::min(session_delay * 2, Duration::from_secs(60));
+                session_child = spawn_service("/usr/bin/infinity-session", &[], splash_enabled);
+                session_start = Instant::now();
+            }
+        }
         thread::sleep(Duration::from_millis(250));
     }
 }

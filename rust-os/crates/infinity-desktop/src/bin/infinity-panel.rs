@@ -3291,34 +3291,69 @@ impl DrivesApp {
         };
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let output = Command::new("timeout")
-                .args(["25", "udisksctl", action, "-b", &device])
-                .env("LC_ALL", "C")
-                .output();
-            let result = match output {
-                Ok(out) => {
-                    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-                    if out.status.success() {
-                        if action == "mount" {
-                            let mountpoint = stdout
-                                .rsplit(" at ")
-                                .nth(1)
-                                .map(|s| s.trim_end_matches('.').to_string())
-                                .unwrap_or_default();
-                            Ok(mountpoint)
+            let attempt = || -> (Result<String, String>, String) {
+                let output = Command::new("timeout")
+                    .args(["25", "udisksctl", action, "-b", &device])
+                    .env("LC_ALL", "C")
+                    .output();
+                match output {
+                    Ok(out) => {
+                        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                        let raw_combined = format!("{} {}", stdout, stderr);
+                        if out.status.success() {
+                            if action == "mount" {
+                                let mountpoint = stdout
+                                    .rsplit(" at ")
+                                    .nth(1)
+                                    .map(|s| s.trim_end_matches('.').to_string())
+                                    .unwrap_or_default();
+                                (Ok(mountpoint), raw_combined)
+                            } else {
+                                (Ok(String::new()), raw_combined)
+                            }
+                        } else if out.status.code() == Some(124) {
+                            (Err("The drive did not respond in time. Try again.".to_string()), raw_combined)
                         } else {
-                            Ok(String::new())
+                            (Err(udisks_error_message(action, &stderr, &stdout)), raw_combined)
                         }
-                    } else if out.status.code() == Some(124) {
-                        Err("The drive did not respond in time. Try again.".to_string())
-                    } else {
-                        Err(udisks_error_message(action, &stderr, &stdout))
+                    }
+                    Err(e) => (Err(format!("cannot run udisksctl: {e}")), String::new()),
+                }
+            };
+
+            let mut result = attempt();
+
+            // One retry for transient D-Bus/service errors.
+            // Treat "already mounted" as success for mount action.
+            if result.0.is_err() {
+                let raw = &result.1;
+                let raw_lower = raw.to_lowercase();
+                let is_already_mounted = action == "mount"
+                    && (raw_lower.contains("already mounted"));
+                if is_already_mounted {
+                    // Parse mountpoint from raw stdout (case-sensitive path).
+                    let mountpoint = raw
+                        .rsplit(" at ")
+                        .nth(1)
+                        .map(|s| s.trim_end_matches('.').to_string())
+                        .unwrap_or_default();
+                    result = (Ok(mountpoint), raw.clone());
+                } else {
+                    let is_transient = raw_lower.contains("not authorized")
+                        || raw_lower.contains("permission denied")
+                        || raw_lower.contains("service unknown")
+                        || raw_lower.contains("name is not activatable")
+                        || raw_lower.contains("timed out")
+                        || raw_lower.contains("authentication");
+                    if is_transient {
+                        std::thread::sleep(std::time::Duration::from_secs(2));
+                        result = attempt();
                     }
                 }
-                Err(e) => Err(format!("cannot run udisksctl: {e}")),
-            };
-            let _ = tx.send(result);
+            }
+
+            let _ = tx.send(result.0);
         });
         self.action_rx = Some(rx);
         self.pending_open = open_after;

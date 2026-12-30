@@ -11,6 +11,7 @@ export PATH
 # 76 live-ro missing
 # 77 calamares missing
 # 78 calamares failed to start (<10s or crash SIGSEGV/SIGABRT)
+# 79 calamares crashed after >=10s (partial install may exist; no auto-fallback)
 # other: calamares exit code (user cancel or install error)
 
 STARTED_AS_ROOT=0
@@ -83,20 +84,32 @@ root_stage() {
     wayland_socket_found=0
 
     # 1. XDG_RUNTIME_DIR and WAYLAND_DISPLAY
-    # If WAYLAND_DISPLAY was passed but socket doesn't exist, clear and rescan
+    # If WAYLAND_DISPLAY was passed, check its socket using full path, then make WAYLAND_DISPLAY relative
     if [ -n "${WAYLAND_DISPLAY:-}" ]; then
-        # Resolve relative WAYLAND_DISPLAY against XDG_RUNTIME_DIR before testing
         case "$WAYLAND_DISPLAY" in
-            /*) ;;
-            *)  if [ -n "${XDG_RUNTIME_DIR:-}" ]; then
-                    WAYLAND_DISPLAY="$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY"
+            /*)
+                if [ -S "$WAYLAND_DISPLAY" ]; then
+                    XDG_RUNTIME_DIR=$(dirname "$WAYLAND_DISPLAY")
+                    export XDG_RUNTIME_DIR
+                    WAYLAND_DISPLAY=$(basename "$WAYLAND_DISPLAY")
                     export WAYLAND_DISPLAY
-                fi ;;
+                    wayland_socket_found=1
+                else
+                    WAYLAND_DISPLAY=
+                    unset WAYLAND_DISPLAY
+                fi
+                ;;
+            *)
+                if [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]; then
+                    WAYLAND_DISPLAY=$(basename "$WAYLAND_DISPLAY")
+                    export WAYLAND_DISPLAY
+                    wayland_socket_found=1
+                else
+                    WAYLAND_DISPLAY=
+                    unset WAYLAND_DISPLAY
+                fi
+                ;;
         esac
-        if [ ! -S "$WAYLAND_DISPLAY" ]; then
-            WAYLAND_DISPLAY=
-            unset WAYLAND_DISPLAY
-        fi
     fi
 
     # If still no WAYLAND_DISPLAY, scan for a socket
@@ -105,7 +118,7 @@ root_stage() {
         if [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -d "$XDG_RUNTIME_DIR" ]; then
             for sock in "$XDG_RUNTIME_DIR"/wayland-*; do
                 if [ -S "$sock" ]; then
-                    WAYLAND_DISPLAY="$sock"
+                    WAYLAND_DISPLAY=$(basename "$sock")
                     export WAYLAND_DISPLAY
                     wayland_socket_found=1
                     break
@@ -116,25 +129,17 @@ root_stage() {
         if [ -z "${WAYLAND_DISPLAY:-}" ]; then
             for sock in /run/user/*/wayland-*; do
                 if [ -S "$sock" ]; then
-                    WAYLAND_DISPLAY="$sock"
                     XDG_RUNTIME_DIR=$(dirname "$sock")
+                    WAYLAND_DISPLAY=$(basename "$sock")
                     export WAYLAND_DISPLAY XDG_RUNTIME_DIR
                     wayland_socket_found=1
                     break
                 fi
             done
         fi
-    else
-        # WAYLAND_DISPLAY was set and socket exists
-        if [ -S "$WAYLAND_DISPLAY" ]; then
-            wayland_socket_found=1
-            # Ensure XDG_RUNTIME_DIR is set to the socket's directory if not already
-            if [ -z "${XDG_RUNTIME_DIR:-}" ]; then
-                XDG_RUNTIME_DIR=$(dirname "$WAYLAND_DISPLAY")
-                export XDG_RUNTIME_DIR
-            fi
-        fi
     fi
+
+    # Qt wayland plugin resolves relative name under XDG_RUNTIME_DIR; absolute path caused xcb fallback 'Cannot open display :0'; runtime dir is 0700 uid1000, root traverses, never chmod it.
 
     if [ "$wayland_socket_found" -eq 0 ]; then
         printf '%s\n' "Warning: no Wayland socket found; Calamares will not use Wayland." >&2
@@ -143,23 +148,28 @@ root_stage() {
     fi
 
     # 2. XAUTHORITY
-    if [ -z "${XAUTHORITY:-}" ] || [ ! -r "$XAUTHORITY" ]; then
+    if [ "$wayland_socket_found" -eq 1 ]; then
+        unset DISPLAY XAUTHORITY
         XAUTHORITY=
-        if [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -d "$XDG_RUNTIME_DIR" ]; then
-            for f in "$XDG_RUNTIME_DIR"/xauth_*; do
-                if [ -f "$f" ] && [ -r "$f" ]; then
-                    XAUTHORITY="$f"
-                    break
-                fi
-            done
-        fi
-        if [ -z "$XAUTHORITY" ] && [ -f /root/.Xauthority ] && [ -r /root/.Xauthority ]; then
-            XAUTHORITY=/root/.Xauthority
-        fi
-        if [ -n "$XAUTHORITY" ]; then
-            export XAUTHORITY
-        else
-            unset XAUTHORITY
+    else
+        if [ -z "${XAUTHORITY:-}" ] || [ ! -r "$XAUTHORITY" ]; then
+            XAUTHORITY=
+            if [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -d "$XDG_RUNTIME_DIR" ]; then
+                for f in "$XDG_RUNTIME_DIR"/xauth_*; do
+                    if [ -f "$f" ] && [ -r "$f" ]; then
+                        XAUTHORITY="$f"
+                        break
+                    fi
+                done
+            fi
+            if [ -z "$XAUTHORITY" ] && [ -f /root/.Xauthority ] && [ -r /root/.Xauthority ]; then
+                XAUTHORITY=/root/.Xauthority
+            fi
+            if [ -n "$XAUTHORITY" ]; then
+                export XAUTHORITY
+            else
+                unset XAUTHORITY
+            fi
         fi
     fi
 
@@ -183,6 +193,45 @@ root_stage() {
         export QT_QPA_PLATFORM=wayland
     fi
 
+    # Software rendering env when QT_QPA_PLATFORM=wayland: QEMU/no-GPU MESA-EGL/ZINK segfault avoidance.
+    if [ "${QT_QPA_PLATFORM:-}" = "wayland" ]; then
+        export LIBGL_ALWAYS_SOFTWARE=1
+        export QT_QUICK_BACKEND=software
+        export QSG_RHI_BACKEND=software
+        export QT_OPENGL=software
+        export MESA_LOADER_DRIVER_OVERRIDE=llvmpipe
+        unset LIBGL_ALWAYS_INDIRECT
+    fi
+
+    # Locale
+    case "${LANG:-}" in
+        *.UTF-8|*.utf8) ;;
+        *) export LANG=C.UTF-8 LC_ALL=C.UTF-8;;
+    esac
+
+    # Plugin preflight after QT decision, before logging setup, only if wayland_socket_found=1
+    plugin_path=
+    if [ "$wayland_socket_found" -eq 1 ]; then
+        if [ -f /usr/lib/x86_64-linux-gnu/qt6/plugins/platforms/libqwayland-generic.so ]; then
+            plugin_path="/usr/lib/x86_64-linux-gnu/qt6/plugins/platforms/libqwayland-generic.so"
+        elif [ -f /usr/lib/x86_64-linux-gnu/qt6/plugins/platforms/libqwayland-egl.so ]; then
+            plugin_path="/usr/lib/x86_64-linux-gnu/qt6/plugins/platforms/libqwayland-egl.so"
+        fi
+        if [ -z "$plugin_path" ]; then
+            printf '%s\n' "ERROR: Wayland platform plugin not found." >&2
+            log_file=/tmp/infinity-calamares.log
+            if [ -L "$log_file" ]; then
+                rm -f "$log_file"
+            fi
+            printf 'ERROR: Wayland platform plugin not found.\n' >> "$log_file"
+            if [ "$STARTED_AS_ROOT" -eq 1 ]; then
+                fallback_to_tui
+            else
+                exit 78
+            fi
+        fi
+    fi
+
     # --- Logging setup ---
     log_file=/tmp/infinity-calamares.log
     # If log_file is a symlink, remove it first (root must not follow a user-planted symlink)
@@ -193,10 +242,10 @@ root_stage() {
     printf '=== %s ===\n' "$(date)" >> "$log_file"
     chmod 644 "$log_file" 2>/dev/null || true
     # Debug line to stderr and log
-    printf 'DEBUG: QT_QPA_PLATFORM=%s WAYLAND_DISPLAY=%s XDG_RUNTIME_DIR=%s XAUTHORITY=%s\n' \
-        "$QT_QPA_PLATFORM" "${WAYLAND_DISPLAY:-none}" "${XDG_RUNTIME_DIR:-none}" "${XAUTHORITY:-none}" >&2
-    printf 'DEBUG: QT_QPA_PLATFORM=%s WAYLAND_DISPLAY=%s XDG_RUNTIME_DIR=%s XAUTHORITY=%s\n' \
-        "$QT_QPA_PLATFORM" "${WAYLAND_DISPLAY:-none}" "${XDG_RUNTIME_DIR:-none}" "${XAUTHORITY:-none}" >> "$log_file"
+    printf 'DEBUG: QT_QPA_PLATFORM=%s WAYLAND_DISPLAY=%s XDG_RUNTIME_DIR=%s XAUTHORITY=%s PLUGIN=%s\n' \
+        "$QT_QPA_PLATFORM" "${WAYLAND_DISPLAY:-none}" "${XDG_RUNTIME_DIR:-none}" "${XAUTHORITY:-none}" "${plugin_path:-none}" >&2
+    printf 'DEBUG: QT_QPA_PLATFORM=%s WAYLAND_DISPLAY=%s XDG_RUNTIME_DIR=%s XAUTHORITY=%s PLUGIN=%s\n' \
+        "$QT_QPA_PLATFORM" "${WAYLAND_DISPLAY:-none}" "${XDG_RUNTIME_DIR:-none}" "${XAUTHORITY:-none}" "${plugin_path:-none}" >> "$log_file"
     printf 'Calamares log: %s\n' "$log_file" >&2
 
     # Run Calamares, forward any extra args
@@ -206,14 +255,20 @@ root_stage() {
     end_ts=$(date +%s)
     elapsed=$((end_ts - start_ts))
 
-    # Crash codes: 139 (SIGSEGV), 134 (SIGABRT) -> treat as failed to start
+    # Crash codes: 139 (SIGSEGV), 134 (SIGABRT) -> treat as failed to start if <10s, else exit 79
     case "$cal_status" in
         134|139)
-            printf '%s\n' "Calamares crashed with signal $((cal_status - 128)) (exit $cal_status); treating as failed to start." >&2
-            if [ "$STARTED_AS_ROOT" -eq 1 ]; then
-                fallback_to_tui
+            printf '%s\n' "Calamares crashed with signal $((cal_status - 128)) (exit $cal_status)." >&2
+            if [ "$elapsed" -lt 10 ]; then
+                printf '%s\n' "Crash occurred early (<10s); treating as failed to start." >&2
+                if [ "$STARTED_AS_ROOT" -eq 1 ]; then
+                    fallback_to_tui
+                else
+                    exit 78
+                fi
             else
-                exit 78
+                printf '%s\n' "Crash occurred after ${elapsed}s; install may be partially done. Log: $log_file" >&2
+                exit 79
             fi
             ;;
         0)
@@ -368,8 +423,13 @@ case "$root_status" in
         # Calamares failed to start
         fallback_to_tui
         ;;
+    79)
+        # Calamares crashed after >=10s; partial install may exist, no auto-fallback
+        printf '%s\n' "Calamares crashed during installation (exit 79); install may be partially done. No automatic fallback." >&2
+        exit 79
+        ;;
     134|139)
-        # Defence in depth: crash codes from root stage (should be converted to 78)
+        # Defence in depth: crash codes from root stage (should be converted to 78/79)
         fallback_to_tui
         ;;
     *)

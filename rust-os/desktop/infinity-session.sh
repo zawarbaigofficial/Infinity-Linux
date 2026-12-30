@@ -142,7 +142,8 @@ start_splash || true
 # attacks in /tmp and hide kernel addresses from normal users.
 for kv in fs/protected_symlinks=1 fs/protected_hardlinks=1 \
           fs/protected_fifos=2 fs/protected_regular=2 fs/suid_dumpable=0 \
-          kernel/kptr_restrict=1; do
+          kernel/kptr_restrict=1 vm/swappiness=100 vm/page-cluster=0 \
+          vm/vfs_cache_pressure=50 vm/dirty_ratio=10 vm/dirty_background_ratio=5; do
   echo "${kv#*=}" > "/proc/sys/${kv%=*}" 2>/dev/null || true
 done
 
@@ -350,6 +351,35 @@ start_compositor_cmd() {
   fi
 }
 
+# Truncate a log in place (same inode, open append fds stay valid) when it
+# grows past LIMIT bytes: /tmp is tmpfs, unbounded logs eat RAM on 3.2GB.
+cap_log() {
+  [ -f "$1" ] || return 0
+  _cl_sz="$(stat -c %s "$1" 2>/dev/null || echo 0)"
+  case "$_cl_sz" in ''|*[!0-9]*) return 0 ;; esac
+  [ "$_cl_sz" -gt "$2" ] && : > "$1" 2>/dev/null
+  return 0
+}
+
+# Supervise a desktop-user daemon: restart with backoff (1..30s, reset
+# after a >=60s run) so a crash does not lose notifications/power/polkit
+# until reboot. Usage: supervise_user_daemon NAME LOGFILE CMD
+supervise_user_daemon() {
+  _sud_name="$1"; _sud_log="$2"; shift 2
+  ( _sud_delay=1
+    while :; do
+      cap_log "$_sud_log" 2097152
+      _sud_start="$(date +%s)"
+      start_compositor_cmd "$@" >> "$_sud_log" 2>&1 < /dev/null
+      _sud_rc=$?
+      _sud_dur=$(( $(date +%s) - _sud_start ))
+      [ "$_sud_dur" -ge 60 ] && _sud_delay=1
+      log "${_sud_name} exited (code ${_sud_rc}, ran ${_sud_dur}s); restarting in ${_sud_delay}s"
+      sleep "$_sud_delay"
+      _sud_delay=$((_sud_delay * 2)); [ "$_sud_delay" -gt 30 ] && _sud_delay=30
+    done ) &
+}
+
 # Keep XWayland enabled: labwc starts it when /usr/bin/Xwayland exists. Wine
 # and other X11 applications run through it on this Wayland session.
 if command -v Xwayland >/dev/null 2>&1; then
@@ -405,7 +435,7 @@ fi
 # history). Runs as the desktop user; internal panel notifications still work
 # if it cannot start.
 if [ -S "${XDG_RUNTIME_DIR}/bus" ] && command -v infinity-notify >/dev/null 2>&1; then
-  start_compositor_cmd infinity-notify >/tmp/infinity-notify.log 2>&1 < /dev/null &
+  supervise_user_daemon infinity-notify /tmp/infinity-notify.log infinity-notify
   log "notification daemon started (infinity-notify)"
 else
   log "warning: notification daemon not started (session bus or binary missing)"
@@ -415,7 +445,7 @@ fi
 # timers (ext-idle-notify-v1). Runs as the desktop user; it attaches to the
 # labwc Wayland socket as soon as the compositor creates it.
 if [ -S "${XDG_RUNTIME_DIR}/bus" ] && command -v infinity-powerd >/dev/null 2>&1; then
-  start_compositor_cmd infinity-powerd >/tmp/infinity-powerd.log 2>&1 < /dev/null &
+  supervise_user_daemon infinity-powerd /tmp/infinity-powerd.log infinity-powerd
   log "power daemon started (infinity-powerd)"
 else
   log "warning: power daemon not started (session bus or binary missing)"
@@ -505,14 +535,35 @@ mkdir -p /run/NetworkManager /var/lib/NetworkManager /run/wpa_supplicant /etc/Ne
 if command -v NetworkManager >/dev/null 2>&1; then
   # Supervised: restart with backoff if NM dies, re-unblocking Wi-Fi each
   # time, so a crash does not leave the system offline until reboot.
+  # Backoff resets to 1s after a run lasting >=60s.
   ( nm_delay=1
     while :; do
+      cap_log /tmp/NetworkManager.log 2097152
+      # Background waiter: when NM comes up, unblock rfkill and enable Wi-Fi radio.
+      ( i=0
+        while [ "$i" -lt 50 ]; do
+          nmcli -t general status >/dev/null 2>&1 && break
+          i=$((i + 1))
+          sleep 0.3
+        done
+        rfkill unblock all 2>/dev/null || true
+        nmcli radio wifi on 2>/dev/null || true
+      ) &
+      t_start=$(date +%s)
       rfkill unblock all 2>/dev/null || true
       NetworkManager --no-daemon >>/tmp/NetworkManager.log 2>&1
-      log "NetworkManager exited; restarting in ${nm_delay}s"
+      code=$?
+      duration=$(( $(date +%s) - t_start ))
+      log "NetworkManager exited (code $code, ran ${duration}s); restarting in ${nm_delay}s"
       sleep "$nm_delay"
-      nm_delay=$((nm_delay * 2)); [ "$nm_delay" -gt 30 ] && nm_delay=30
+      if [ "$duration" -ge 60 ]; then
+        nm_delay=1
+      else
+        nm_delay=$((nm_delay * 2))
+        [ "$nm_delay" -gt 30 ] && nm_delay=30
+      fi
     done ) &
+  # One-shot first-boot waiter: rescan and log status once.
   (
     i=0
     while [ "$i" -lt 50 ]; do
@@ -534,30 +585,69 @@ fi
 
 # PolicyKit and PackageKit: GNOME Software uses them to install and remove
 # .deb and Flatpak packages without systemd. Both run on the system bus.
+# polkitd: supervised with backoff (2s start, double, cap 30s, reset after >=60s run).
+found_polkitd=0
 for pk in /usr/lib/polkit-1/polkitd /usr/libexec/polkitd; do
   if [ -x "$pk" ]; then
-    "$pk" --no-debug >/tmp/polkitd.log 2>&1 &
-    log "polkitd started ($pk)"
+    found_polkitd=1
+    ( pk_delay=2
+      while :; do
+        cap_log /tmp/polkitd.log 2097152
+        t_start=$(date +%s)
+        "$pk" --no-debug >>/tmp/polkitd.log 2>&1
+        code=$?
+        duration=$(( $(date +%s) - t_start ))
+        log "polkitd exited (code $code, ran ${duration}s); restarting in ${pk_delay}s"
+        sleep "$pk_delay"
+        if [ "$duration" -ge 60 ]; then
+          pk_delay=2
+        else
+          pk_delay=$((pk_delay * 2))
+          [ "$pk_delay" -gt 30 ] && pk_delay=30
+        fi
+      done ) &
+    log "polkitd started ($pk, supervised)"
     break
   fi
 done
+[ "$found_polkitd" -eq 0 ] && log "warning: polkitd missing; GNOME Software auth will fail"
 # Polkit authentication agent: shows the Infinity authentication dialog when
 # polkitd asks the desktop user to authenticate (GNOME Software, udisks2,
 # administrative actions). Runs as the desktop user; it serves its agent
 # object on the system bus and starts the egui dialog only when needed.
 if [ -S /run/dbus/system_bus_socket ] && [ -S "${XDG_RUNTIME_DIR}/bus" ] && command -v infinity-polkit-agent >/dev/null 2>&1; then
-  start_compositor_cmd infinity-polkit-agent >/tmp/infinity-polkit-agent.log 2>&1 < /dev/null &
+  supervise_user_daemon infinity-polkit-agent /tmp/infinity-polkit-agent.log infinity-polkit-agent
   log "polkit authentication agent started (infinity-polkit-agent)"
 else
   log "warning: polkit authentication agent not started (system bus, session bus or binary missing)"
 fi
+# packagekitd: supervised with same backoff pattern.
+# --disable-timer prevents automatic shutdown on idle, avoiding tight respawn loops.
+found_packagekitd=0
 for pk in /usr/libexec/packagekitd /usr/lib/packagekit/packagekitd /usr/lib/packagekit-daemon; do
   if [ -x "$pk" ]; then
-    "$pk" >/tmp/packagekitd.log 2>&1 &
-    log "packagekitd started ($pk)"
+    found_packagekitd=1
+    ( pk_delay=2
+      while :; do
+        cap_log /tmp/packagekitd.log 2097152
+        t_start=$(date +%s)
+        "$pk" --disable-timer >>/tmp/packagekitd.log 2>&1
+        code=$?
+        duration=$(( $(date +%s) - t_start ))
+        log "packagekitd exited (code $code, ran ${duration}s); restarting in ${pk_delay}s"
+        sleep "$pk_delay"
+        if [ "$duration" -ge 60 ]; then
+          pk_delay=2
+        else
+          pk_delay=$((pk_delay * 2))
+          [ "$pk_delay" -gt 30 ] && pk_delay=30
+        fi
+      done ) &
+    log "packagekitd started ($pk, supervised)"
     break
   fi
 done
+[ "$found_packagekitd" -eq 0 ] && log "warning: packagekitd missing; GNOME Software package operations will fail"
 # udisksd: mounts and unmounts internal disks and USB sticks for the "This
 # PC" disk list (there is no systemd to activate it on demand).
 UDISKSD=""
@@ -566,16 +656,24 @@ for pk in /usr/libexec/udisks2/udisksd /usr/lib/udisks2/udisksd; do
 done
 if [ -n "$UDISKSD" ]; then
   mkdir -p /run/udisks2 /var/lib/udisks2
-  ( while :; do
+  ( ud_delay=2
+    while :; do
+      cap_log /tmp/udisksd.log 2097152
       t_start=$(date +%s)
       # --no-debug keeps udisksd in the foreground; without it the parent
       # forks and exits, the supervisor respawns, and every later instance
-      # fails to acquire the D-Bus name in a 2s loop.
+      # fails to acquire the D-Bus name in a tight loop.
       "$UDISKSD" --no-debug >>/tmp/udisksd.log 2>&1
       code=$?
       duration=$(( $(date +%s) - t_start ))
-      log "udisksd exited (code $code, ran ${duration}s); restarting"
-      if [ "$duration" -lt 5 ]; then sleep 5; else sleep 2; fi
+      log "udisksd exited (code $code, ran ${duration}s); restarting in ${ud_delay}s"
+      sleep "$ud_delay"
+      if [ "$duration" -ge 60 ]; then
+        ud_delay=2
+      else
+        ud_delay=$((ud_delay * 2))
+        [ "$ud_delay" -gt 30 ] && ud_delay=30
+      fi
     done ) &
   log "udisksd started ($UDISKSD, supervised)"
 else
@@ -593,8 +691,23 @@ if [ -S "${XDG_RUNTIME_DIR}/bus" ]; then
     if [ -x "$pk" ]; then GVFS_MON="$pk"; break; fi
   done
   if [ -n "$GVFS_MON" ]; then
-    start_compositor_cmd "$GVFS_MON" >>/tmp/gvfs-udisks2-volume-monitor.log 2>&1 &
-    log "gvfs-udisks2-volume-monitor started ($GVFS_MON)"
+    ( gvfs_mon_delay=2
+      while :; do
+        cap_log /tmp/gvfs-udisks2-volume-monitor.log 2097152
+        t_start=$(date +%s)
+        start_compositor_cmd "$GVFS_MON" >>/tmp/gvfs-udisks2-volume-monitor.log 2>&1
+        code=$?
+        duration=$(( $(date +%s) - t_start ))
+        log "gvfs-udisks2-volume-monitor exited (code $code, ran ${duration}s); restarting in ${gvfs_mon_delay}s"
+        sleep "$gvfs_mon_delay"
+        if [ "$duration" -ge 60 ]; then
+          gvfs_mon_delay=2
+        else
+          gvfs_mon_delay=$((gvfs_mon_delay * 2))
+          [ "$gvfs_mon_delay" -gt 30 ] && gvfs_mon_delay=30
+        fi
+      done ) &
+    log "gvfs-udisks2-volume-monitor started ($GVFS_MON, supervised)"
   else
     log "warning: gvfs-udisks2-volume-monitor missing; automount unavailable"
   fi
@@ -603,8 +716,23 @@ if [ -S "${XDG_RUNTIME_DIR}/bus" ]; then
     if [ -x "$pk" ]; then GVFSD="$pk"; break; fi
   done
   if [ -n "$GVFSD" ]; then
-    start_compositor_cmd "$GVFSD" >>/tmp/gvfsd.log 2>&1 &
-    log "gvfsd started ($GVFSD)"
+    ( gvfsd_delay=2
+      while :; do
+        cap_log /tmp/gvfsd.log 2097152
+        t_start=$(date +%s)
+        start_compositor_cmd "$GVFSD" >>/tmp/gvfsd.log 2>&1
+        code=$?
+        duration=$(( $(date +%s) - t_start ))
+        log "gvfsd exited (code $code, ran ${duration}s); restarting in ${gvfsd_delay}s"
+        sleep "$gvfsd_delay"
+        if [ "$duration" -ge 60 ]; then
+          gvfsd_delay=2
+        else
+          gvfsd_delay=$((gvfsd_delay * 2))
+          [ "$gvfsd_delay" -gt 30 ] && gvfsd_delay=30
+        fi
+      done ) &
+    log "gvfsd started ($GVFSD, supervised)"
   else
     log "warning: gvfsd missing; GVfs mounts unavailable"
   fi
@@ -622,7 +750,17 @@ fi
 # Snap is not part of Infinity OS.
 if command -v flatpak >/dev/null 2>&1; then
   (
-    flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo >/tmp/flathub.log 2>&1 || true
+    attempt=1
+    while [ "$attempt" -le 12 ]; do
+      if flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo >/tmp/flathub.log 2>&1; then
+        log "flatpak: Flathub remote added (attempt $attempt)"
+        break
+      fi
+      log "flatpak: Flathub remote-add failed (attempt $attempt), retrying in 30s"
+      attempt=$((attempt + 1))
+      sleep 30
+    done
+    [ "$attempt" -gt 12 ] && log "flatpak: Flathub remote-add failed after 12 attempts"
     log "flatpak available ($(flatpak --version 2>/dev/null | head -n1))"
   ) &
 fi
@@ -976,13 +1114,54 @@ stop_desktop() {
   rm -f "${XDG_RUNTIME_DIR}"/infinity-panel-*.pid 2>/dev/null || true
 }
 
+# Desktop watchdog: infinity-desktop is only labwc-autostarted; if it
+# crashes there is no wallpaper/icons until reboot. Restart it (backoff
+# 1..30s on quick exits) while labwc lives. Started only after the login
+# gate succeeds, so it can never bypass the gate.
+desktop_watchdog() {
+  _dw_sock="$1"; _dw_delay=1; _dw_last_cap=0
+  while pgrep -x -U "$DESKTOP_UID" labwc >/dev/null 2>&1; do
+    _dw_now="$(date +%s)"
+    if [ $((_dw_now - _dw_last_cap)) -ge 30 ]; then
+      cap_log /tmp/infinity-desktop.log 4194304
+      _dw_last_cap="$_dw_now"
+    fi
+    _dw_running=0
+    for _dw_p in $(pgrep -x -U "$DESKTOP_UID" infinity-desktop 2>/dev/null); do
+      _dw_argv0="$(tr '\0' '\n' < "/proc/${_dw_p}/cmdline" 2>/dev/null | sed -n '1p')"
+      case "${_dw_argv0##*/}" in infinity-desktop) ;; *) continue ;; esac
+      [ "$(awk '{print $3}' "/proc/${_dw_p}/stat" 2>/dev/null)" = "Z" ] && continue
+      _dw_running=1; break
+    done
+    if [ "$_dw_running" = 1 ]; then sleep 2; continue; fi
+    log "desktop watchdog: starting infinity-desktop (${_dw_sock})"
+    _dw_start="$(date +%s)"
+    start_compositor_cmd env "WAYLAND_DISPLAY=${_dw_sock}" infinity-desktop \
+      >>/tmp/infinity-desktop.log 2>&1 < /dev/null &
+    _dw_pid=$!
+    while kill -0 "$_dw_pid" 2>/dev/null && pgrep -x -U "$DESKTOP_UID" labwc >/dev/null 2>&1; do
+      sleep 1
+    done
+    _dw_dur=$(( $(date +%s) - _dw_start ))
+    if [ "$_dw_dur" -ge 60 ]; then
+      _dw_delay=1
+    else
+      log "desktop watchdog: infinity-desktop exited after ${_dw_dur}s; restarting in ${_dw_delay}s"
+      sleep "$_dw_delay"
+      _dw_delay=$((_dw_delay * 2)); [ "$_dw_delay" -gt 30 ] && _dw_delay=30
+    fi
+  done
+  log "desktop watchdog: labwc is gone, stopping"
+}
+
 # Launch the compositor in its own session (setsid keeps it away from the
 # console terminal signals), log its full output, and restart it if it exits.
-# Two quick exits in a row return 1 so the caller can fall back to cage.
+# Three exits within 60s in a row return 1 so the caller can fall back to cage.
 run_compositor() {
   name="$1"
   shift
   fails=0
+  delay=2
   while :; do
     log "starting ${name} desktop"
     start_splash || true
@@ -1005,6 +1184,7 @@ run_compositor() {
       log "${name} desktop is running (pid ${pid})"
     fi
     watchdog_pid=""
+    dw_pid=""
     if [ "$name" = "labwc" ]; then
       wl_sock=""
       i=0
@@ -1029,11 +1209,21 @@ run_compositor() {
         # the socket and then starts the taskbar exactly once.
         panel_watchdog "$wl_sock" &
         watchdog_pid=$!
+        desktop_watchdog "$wl_sock" &
+        dw_pid=$!
       else
         # Fail closed on an installed system: hide the autostarted desktop
         # and keep the taskbar off until a login can happen.
         pkill -x infinity-desktop 2>/dev/null || true
         echo "Infinity OS could not show the login screen. Login is required on an installed system." > /dev/tty0 2>/dev/null || true
+        # Do not leave labwc running with no desktop/login retry (stuck
+        # black screen): end this compositor so the retry/fallback path
+        # shows the gate again. Signal only after cmdline check.
+        for _sig in TERM KILL; do
+          _cmd="$(tr '\0' ' ' < "/proc/${pid}/cmdline" 2>/dev/null)"
+          case "$_cmd" in *labwc*|*setsid*|*setpriv*) kill "-${_sig}" "$pid" 2>/dev/null || true ;; *) break ;; esac
+          [ "$_sig" = "TERM" ] && sleep 2
+        done
       fi
     fi
     wait "$pid"
@@ -1041,8 +1231,11 @@ run_compositor() {
     if [ -n "$watchdog_pid" ]; then
       kill "$watchdog_pid" 2>/dev/null || true
     fi
+    if [ -n "$dw_pid" ]; then
+      kill "$dw_pid" 2>/dev/null || true
+    fi
     elapsed=$(( $(date +%s) - started ))
-    while IFS= read -r line; do log "${name}: $line"; done < "$logfile"
+    tail -n 200 "$logfile" 2>/dev/null | while IFS= read -r line; do log "${name}: $line"; done
     # The cage login gate wrapper leaves this marker when the gate cannot run
     # or fails on an installed system. Do not restart the compositor without
     # a desktop: leave the console shell instead.
@@ -1051,20 +1244,22 @@ run_compositor() {
       log "login gate failed on an installed system; not starting the desktop"
       return 1
     fi
-    if [ "$elapsed" -lt 15 ]; then
+    if [ "$elapsed" -lt 60 ]; then
       fails=$((fails + 1))
     else
       fails=0
+      delay=2
     fi
-    if [ "$fails" -ge 2 ]; then
-      log "${name} exited with status ${rc} after ${elapsed}s (quick exit ${fails}/2)"
+    if [ "$fails" -ge 3 ]; then
+      log "${name} exited with status ${rc} after ${elapsed}s (quick exit ${fails}/3)"
       return 1
     fi
-    log "${name} exited with status ${rc} after ${elapsed}s; restarting in 2 s"
+    log "${name} exited with status ${rc} after ${elapsed}s; restarting in ${delay} s"
     # Do not leave an old desktop shell, taskbar or popup behind for the
     # next compositor.
     stop_desktop
-    sleep 2
+    sleep "$delay"
+    delay=$((delay * 2)); [ "$delay" -gt 30 ] && delay=30
   done
 }
 

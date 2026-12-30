@@ -29,18 +29,21 @@ chroot "${ROOT}" groupadd -f netdev || echo "Warning: failed to ensure group net
 # Prepare skeleton configuration directory
 mkdir -p "${ROOT}/etc/skel/.config"
 
-# Carry over live session configuration if present
+# Carry over live session configuration if present (non-critical)
 if [ -d "${ROOT}/home/live/.config" ]; then
-    rsync -a --exclude="Trash/" "${ROOT}/home/live/.config/" "${ROOT}/etc/skel/.config/"
+    if ! rsync -a --exclude="Trash/" "${ROOT}/home/live/.config/" "${ROOT}/etc/skel/.config/" 2>&1; then
+        echo "Warning: rsync of live config failed; continuing." >&2
+    fi
     if [ -z "$(ls -A "${ROOT}/etc/skel/.config" 2>/dev/null)" ]; then
-        echo "Error: /etc/skel/.config is missing or empty after carryover." >&2
-        exit 1
+        echo "Warning: /etc/skel/.config is empty after carryover; continuing." >&2
     fi
 else
     echo "Warning: /home/live/.config does not exist; skipping live config carryover." >&2
     if [ -f "${ROOT}/etc/xdg/mimeapps.list" ]; then
         mkdir -p "${ROOT}/etc/skel/.config"
-        cp -a "${ROOT}/etc/xdg/mimeapps.list" "${ROOT}/etc/skel/.config/"
+        if ! cp -a "${ROOT}/etc/xdg/mimeapps.list" "${ROOT}/etc/skel/.config/" 2>&1; then
+            echo "Warning: cp of mimeapps.list failed; continuing." >&2
+        fi
     fi
 fi
 mkdir -p "${ROOT}/etc/skel/.config/labwc"

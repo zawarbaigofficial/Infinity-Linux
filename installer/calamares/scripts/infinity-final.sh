@@ -32,5 +32,15 @@ if [ -z "$(find "${ROOT}/boot" -maxdepth 1 -name 'vmlinuz-*' -size +0c 2>/dev/nu
     exit 1
 fi
 
+# Verify /etc/fstab exists and contains a root mount line
+if [ ! -s "${ROOT}/etc/fstab" ]; then
+    echo "Error: ${ROOT}/etc/fstab is missing or empty." >&2
+    exit 1
+fi
+if ! awk '$2 == "/" {found=1} END {exit !found}' "${ROOT}/etc/fstab"; then
+    echo "Error: ${ROOT}/etc/fstab does not contain a root mount line (field 2 == /)." >&2
+    exit 1
+fi
+
 sync
 echo "infinity-final script completed successfully."
