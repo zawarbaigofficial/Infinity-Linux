@@ -115,6 +115,15 @@ Rules:
 
 ## Work log
 
+### 2026-12-30 — CI run 69 fix: Qt 6.10 Wayland plugin renamed to libqwayland.so
+- **Agent:** Gemini free agent via InfinityLinuxManager subagent (code only by free agent, $0; not pushed)
+- **Commit:** pending
+- **Changed:** CI 69 (0b5c2e7) died in install_calamares_config: build assert + launcher preflight only accepted pre-6.10 libqwayland-generic/egl.so; resolute libqt6waylandclient6 6.10.2 ships platforms/libqwayland.so (qt6-wayland Depends on it, so it was in rootfs). Both checks now accept libqwayland.so first, old names fallback; split malformed die/cal_found=0 line. NMClient/system-connections annotations were non-fatal network-manager postinst noise in chroot, not the failure.
+- **Files:** `build-live-iso.sh`, `rust-os/desktop/infinity-install-gui.sh`, `WORKING.md`
+- **Checked:** bash -n both scripts; dpkg-deb -c on resolute qt6-wayland 6.10.2-4 (no platforms plugin, Depends libqt6waylandclient6) and libqt6waylandclient6 6.10.2+dfsg-7 (ships platforms/libqwayland.so); CI log ci-build-log.txt at 87e2120 tail shows exact die.
+- **Not checked:** CI rerun, QEMU, hardware (not pushed yet).
+- **Next:** Push, watch CI/QEMU, then hardware installer test.
+
 ### 2026-12-30 — Services-robust session merge + Calamares Wayland segfault fix
 - **Agent:** InfinityLinuxManager subagent (code ONLY by free agents: Gemini gemini-3.5-flash-lite + OpenRouter nvidia/nemotron-3-ultra-550b-a55b:free, 46,201 tokens total incl. one empty reasoning-burned call, $0; tasked/reviewed/tested by subagent, NOT pushed)
 - **Commit:** pending (snapshot push by parent)

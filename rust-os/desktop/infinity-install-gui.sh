@@ -212,7 +212,9 @@ root_stage() {
     # Plugin preflight after QT decision, before logging setup, only if wayland_socket_found=1
     plugin_path=
     if [ "$wayland_socket_found" -eq 1 ]; then
-        if [ -f /usr/lib/x86_64-linux-gnu/qt6/plugins/platforms/libqwayland-generic.so ]; then
+        if [ -f /usr/lib/x86_64-linux-gnu/qt6/plugins/platforms/libqwayland.so ]; then
+            plugin_path="/usr/lib/x86_64-linux-gnu/qt6/plugins/platforms/libqwayland.so"
+        elif [ -f /usr/lib/x86_64-linux-gnu/qt6/plugins/platforms/libqwayland-generic.so ]; then
             plugin_path="/usr/lib/x86_64-linux-gnu/qt6/plugins/platforms/libqwayland-generic.so"
         elif [ -f /usr/lib/x86_64-linux-gnu/qt6/plugins/platforms/libqwayland-egl.so ]; then
             plugin_path="/usr/lib/x86_64-linux-gnu/qt6/plugins/platforms/libqwayland-egl.so"
