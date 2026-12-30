@@ -181,7 +181,7 @@ fi
 
 # fbcon must exist before splash so simpledrm/efifb provide a framebuffer
 # Load modules first; keep text visible until splash is fully ready.
-for module in squashfs overlay loop zstd isofs udf sr_mod cdrom nls_base nls_cp437 nls_iso8859-1 nls_utf8 usb-storage uas sd_mod xhci-hcd xhci-pci ahci nvme virtio_blk virtio_pci ext4 vfat fat exfat serio i8042 atkbd psmouse usbhid hid_generic drm simpledrm i915 bochs virtio-gpu efifb drm_kms_helper; do
+for module in zram lz4 squashfs overlay loop zstd isofs udf sr_mod cdrom nls_base nls_cp437 nls_iso8859-1 nls_utf8 usb-storage uas sd_mod xhci-hcd xhci-pci ahci nvme virtio_blk virtio_pci ext4 vfat fat exfat serio i8042 atkbd psmouse usbhid hid_generic drm simpledrm i915 bochs virtio-gpu efifb drm_kms_helper; do
   modprobe "$module" 2>/dev/null || true
 done
 

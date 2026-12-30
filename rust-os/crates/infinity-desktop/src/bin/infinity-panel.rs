@@ -36,9 +36,12 @@ use infinity_desktop::system::{self, DesktopPrefs};
 use infinity_desktop::theme;
 use infinity_desktop::windows::{WindowCmd, WindowList, WindowInfo};
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::thread;
 
 static IS_TASKBAR: AtomicBool = AtomicBool::new(false);
+static LAST_PANEL_UPDATE: AtomicU64 = AtomicU64::new(0);
+static HEARTBEAT_STARTED: AtomicBool = AtomicBool::new(false);
 
 pub(crate) fn mark_taskbar() {
     IS_TASKBAR.store(true, Ordering::Relaxed);
@@ -455,6 +458,25 @@ struct TaskbarApp {
 impl TaskbarApp {
     fn new(_cc: &eframe::CreationContext<'_>) -> Self {
         let prefs = system::load_prefs();
+        let raw_style = system::setting_value("taskbar_style");
+        eprintln!("infinity-panel: taskbar style={}, raw={:?}", if prefs.smooth() { "smooth" } else { "classic" }, raw_style);
+
+        if !HEARTBEAT_STARTED.swap(true, Ordering::Relaxed) {
+            thread::spawn(|| {
+                loop {
+                    thread::sleep(Duration::from_secs(1));
+                    let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+                    let last = LAST_PANEL_UPDATE.load(Ordering::Relaxed);
+                    if now > 0 && last > 0 && now.saturating_sub(last) <= 20 {
+                        let _ = fs::write(
+                            format!("{}/infinity-panel.heartbeat", apps::runtime_dir()),
+                            format!("{last} {}\n", std::process::id()),
+                        );
+                    }
+                }
+            });
+        }
+
         let applied_light = prefs.taskbar_light();
         let applied_smooth = prefs.smooth();
         let (clock, date) = system::clock_strings(&prefs);
@@ -1071,16 +1093,13 @@ impl eframe::App for TaskbarApp {
             .unwrap_or(0);
         if now != self.last_tick {
             self.last_tick = now;
-            let _ = fs::write(
-                format!("{}/infinity-panel.heartbeat", apps::runtime_dir()),
-                format!("{now} {}\n", std::process::id()),
-            );
             self.prefs = system::load_prefs();
             let cur_light = self.prefs.taskbar_light();
             let cur_smooth = self.prefs.smooth();
             if cur_light != self.applied_light || cur_smooth != self.applied_smooth {
                 self.applied_light = cur_light;
                 self.applied_smooth = cur_smooth;
+                eprintln!("[InfinityTaskbar] style changed: light={} smooth={}", cur_light, cur_smooth);
                 if cur_smooth { theme::apply_palette(ctx, &theme::smooth_palette(cur_light)); } else { theme::apply_mode(ctx, cur_light); }
                 ctx.request_repaint();
             }
@@ -1097,6 +1116,7 @@ impl eframe::App for TaskbarApp {
                 self.battery_detail = "Running on AC power".to_string();
             }
         }
+        LAST_PANEL_UPDATE.store(now, Ordering::Relaxed);
         self.tick();
         self.refresh_apps();
         ctx.request_repaint_after(Duration::from_secs(1));

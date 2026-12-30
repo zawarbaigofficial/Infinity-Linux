@@ -326,9 +326,15 @@ install_rootfs_packages() {
   # Flathub remote for Flatpak apps in GNOME Software. This needs network; the
   # build host normally has it, and failure is not fatal.
   if chroot "${ROOTFS}" sh -c 'command -v flatpak >/dev/null 2>&1'; then
-    chroot "${ROOTFS}" flatpak remote-add --if-not-exists flathub \
-      https://dl.flathub.org/repo/flathub.flatpakrepo >/dev/null 2>&1 ||
+    for i in 1 2 3; do
+      chroot "${ROOTFS}" flatpak remote-add --if-not-exists flathub \
+        https://dl.flathub.org/repo/flathub.flatpakrepo >/dev/null 2>&1 && break || sleep 2
+    done
+    if chroot "${ROOTFS}" flatpak remotes --columns=name 2>/dev/null | grep -qx flathub; then
+      log "Flathub remote added successfully."
+    else
       warn "could not add the Flathub remote at build time"
+    fi
   fi
   # Refresh the lists so Software has package names before Wi-Fi connects.
   chroot "${ROOTFS}" env DEBIAN_FRONTEND=noninteractive apt-get update -qq || true
@@ -818,6 +824,17 @@ configure_rootfs() {
       chroot "${ROOTFS}" useradd -r -s /usr/sbin/nologin -d /nonexistent \
         "${svc_user}" 2>/dev/null || true
   done
+  chroot "${ROOTFS}" getent group polkitd >/dev/null 2>&1 || chroot "${ROOTFS}" groupadd -f polkitd || true
+  chroot "${ROOTFS}" getent passwd polkitd >/dev/null 2>&1 || chroot "${ROOTFS}" useradd -r -s /usr/sbin/nologin -d /var/lib/polkit-1 -g polkitd polkitd 2>/dev/null || true
+  mkdir -p "${ROOTFS}/var/lib/polkit-1"
+  chroot "${ROOTFS}" chown polkitd:polkitd /var/lib/polkit-1 2>/dev/null || true
+  chroot "${ROOTFS}" chmod 0700 /var/lib/polkit-1 2>/dev/null || true
+  if ! chroot "${ROOTFS}" getent passwd polkitd >/dev/null 2>&1; then
+    warn "polkitd user still missing in rootfs after creation attempt"
+  fi
+  if [ ! -x "${ROOTFS}/usr/lib/polkit-1/polkitd" ] && [ ! -x "${ROOTFS}/usr/libexec/polkitd" ]; then
+    warn "polkitd binary missing in rootfs"
+  fi
   chown messagebus:messagebus "${ROOTFS}/var/lib/dbus" 2>/dev/null || true
 
   chroot "${ROOTFS}" getent group netdev >/dev/null 2>&1 ||
@@ -932,6 +949,7 @@ taskbar_align=center
 settings_sidebar_compact=false
 timezone=Etc/UTC
 language=en_US.UTF-8
+taskbar_style=smooth
 keyboard_layout=us
 cursor_size=24
 natural_scroll=false

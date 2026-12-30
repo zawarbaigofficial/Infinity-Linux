@@ -113,6 +113,26 @@ impl Default for DesktopPrefs {
     }
 }
 
+pub fn normalize_taskbar_style(val: Option<&str>) -> String {
+    match val.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        Some("classic") => "classic".to_string(),
+        _ => "smooth".to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn test_normalize() {
+        assert_eq!(normalize_taskbar_style(Some("classic")), "classic");
+        assert_eq!(normalize_taskbar_style(Some("  CLASSIC  ")), "classic");
+        assert_eq!(normalize_taskbar_style(Some("smooth")), "smooth");
+        assert_eq!(normalize_taskbar_style(Some("unknown")), "smooth");
+        assert_eq!(normalize_taskbar_style(None), "smooth");
+    }
+}
+
 /// Read one raw `key=value` from settings.conf.
 pub fn setting_value(key: &str) -> Option<String> {
     let text = fs::read_to_string(config_file()).ok()?;
@@ -176,11 +196,7 @@ pub fn load_prefs() -> DesktopPrefs {
         .get("accent")
         .cloned()
         .unwrap_or_else(|| "cyan".to_string());
-    let taskbar_style = map
-        .get("taskbar_style")
-        .cloned()
-        .filter(|v| v == "classic" || v == "smooth")
-        .unwrap_or_else(|| "smooth".to_string());
+    let taskbar_style = normalize_taskbar_style(map.get("taskbar_style").map(|s| s.as_str()));
     let search_visible = map
         .get("search_visible")
         .map(|v| {

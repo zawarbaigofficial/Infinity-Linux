@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Infinity OS Contributors
 use nix::mount::{mount, MsFlags};
+use nix::sys::stat::{makedev, mknod, Mode, SFlag};
 use nix::sys::wait::{waitpid, WaitPidFlag};
 use nix::unistd::Pid;
 use std::fs;
@@ -94,35 +95,75 @@ fn configure_zram_swap(splash_enabled: bool) {
             return;
         }
     }
-    let disksize_str = fs::read_to_string("/sys/block/zram0/disksize").unwrap_or_default();
-    if disksize_str.trim() != "0" && !disksize_str.trim().is_empty() {
-        return;
-    }
 
-    let mut mem_total: u64 = 512 * 1024 * 1024;
-    if let Ok(meminfo) = fs::read_to_string("/proc/meminfo") {
-        for line in meminfo.lines() {
-            if line.starts_with("MemTotal:") {
-                let parts: Vec<&str> = line.split_whitespace().collect();
-                if parts.len() >= 2 {
-                    if let Ok(kb) = parts[1].parse::<u64>() {
-                        mem_total = kb * 1024;
+    if !Path::new("/sys/block/zram0").exists() {
+        let mut loaded = false;
+        for modprobe_bin in &["/sbin/modprobe", "/usr/sbin/modprobe", "/usr/bin/modprobe"] {
+            if Path::new(modprobe_bin).exists() {
+                if let Ok(status) = Command::new(modprobe_bin).arg("zram").status() {
+                    if status.success() {
+                        loaded = true;
+                        break;
                     }
                 }
             }
         }
+        if !loaded {
+            log_line("infinity-init: failed to modprobe zram", splash_enabled);
+        }
+
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(2) {
+            if Path::new("/sys/block/zram0").exists() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+
+        if !Path::new("/sys/block/zram0").exists() {
+            if Path::new("/sys/class/zram-control/hot_add").exists() {
+                let _ = fs::read_to_string("/sys/class/zram-control/hot_add")
+                    .map(|_| ())
+                    .or_else(|_| fs::write("/sys/class/zram-control/hot_add", ""));
+                let start = Instant::now();
+                while start.elapsed() < Duration::from_secs(2) {
+                    if Path::new("/sys/block/zram0").exists() {
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(50));
+                }
+            }
+        }
+
+        if !Path::new("/sys/block/zram0").exists() {
+            log_line("infinity-init: zram0 device did not appear after modprobe/hot_add; swap disabled", splash_enabled);
+            return;
+        }
     }
 
-    let mut size = mem_total / 2;
-    let max_size = 1536u64 * 1024 * 1024;
-    if size > max_size {
-        size = max_size;
+    if !Path::new("/dev/zram0").exists() {
+        if let Ok(dev_str) = fs::read_to_string("/sys/block/zram0/dev") {
+            if let Some((major, minor)) = parse_major_minor(&dev_str) {
+                let dev = makedev(major, minor);
+                if let Err(e) = mknod("/dev/zram0", SFlag::S_IFBLK, Mode::from_bits_truncate(0o600), dev) { log_line(&format!("infinity-init: failed to mknod /dev/zram0: {}", e), splash_enabled); }
+            }
+        }
     }
 
-    let _ = fs::write("/sys/block/zram0/comp_algorithm", "lz4");
-    if let Err(e) = fs::write("/sys/block/zram0/disksize", format!("{}\n", size)) {
-        log_line(&format!("infinity-init: failed to set zram0 disksize: {}", e), splash_enabled);
-        return;
+    let disksize_str = fs::read_to_string("/sys/block/zram0/disksize").unwrap_or_default();
+    let disksize_set = disksize_str.trim() != "0" && !disksize_str.trim().is_empty();
+
+    if !disksize_set {
+        if let Ok(algo) = fs::read_to_string("/sys/block/zram0/comp_algorithm") {
+            if has_lz4_token(&algo) {
+                let _ = fs::write("/sys/block/zram0/comp_algorithm", "lz4");
+            }
+        }
+        let size = calculate_zram_size(parse_mem_total(&fs::read_to_string("/proc/meminfo").unwrap_or_default()));
+        if let Err(e) = fs::write("/sys/block/zram0/disksize", format!("{}\n", size)) {
+            log_line(&format!("infinity-init: failed to set zram0 disksize: {}", e), splash_enabled);
+            return;
+        }
     }
 
     let bin_dir = if Path::new("/usr/sbin/mkswap").exists() {
@@ -159,6 +200,59 @@ fn configure_zram_swap(splash_enabled: bool) {
         Err(e) => {
             log_line(&format!("infinity-init: failed to execute mkswap: {}", e), splash_enabled);
         }
+    }
+}
+
+fn parse_mem_total(meminfo: &str) -> u64 {
+    for line in meminfo.lines() {
+        if line.starts_with("MemTotal:") {
+            if let Some(kb) = line.split_whitespace().nth(1).and_then(|s| s.parse::<u64>().ok()) {
+                return kb * 1024;
+            }
+        }
+    }
+    512 * 1024 * 1024
+}
+
+fn calculate_zram_size(mem_total: u64) -> u64 {
+    (mem_total / 2).min(1536 * 1024 * 1024)
+}
+
+fn has_lz4_token(content: &str) -> bool {
+    content.split_whitespace().any(|t| t == "lz4" || t == "[lz4]")
+}
+
+fn parse_major_minor(dev_str: &str) -> Option<(u64, u64)> {
+    let parts: Vec<&str> = dev_str.trim().split(':').collect();
+    if parts.len() == 2 {
+        if let (Ok(maj), Ok(min)) = (parts[0].parse::<u64>(), parts[1].parse::<u64>()) {
+            return Some((maj, min));
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_calculate_zram_size() {
+        assert_eq!(calculate_zram_size(1024 * 1024 * 1024), 512 * 1024 * 1024);
+        assert_eq!(calculate_zram_size(8 * 1024 * 1024 * 1024), 1536 * 1024 * 1024);
+    }
+
+    #[test]
+    fn test_has_lz4_token() {
+        assert!(has_lz4_token("lzo [lz4] zstd"));
+        assert!(has_lz4_token("lzo lz4 zstd"));
+        assert!(!has_lz4_token("lzo [zstd]"));
+    }
+
+    #[test]
+    fn test_parse_major_minor() {
+        assert_eq!(parse_major_minor("254:0\n"), Some((254, 0)));
+        assert_eq!(parse_major_minor("invalid"), None);
     }
 }
 

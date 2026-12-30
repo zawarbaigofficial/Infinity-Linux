@@ -320,8 +320,14 @@ prepare_labwc_config() {
   if grep -q '@[A-Z_]*@' "${labwc_dir}/rc.xml" 2>/dev/null; then
     log "warning: unresolved @PLACEHOLDER@ found in generated labwc rc.xml"
   fi
-  taskbar_style="$(sed -n 's/^taskbar_style=//p' "$SETTINGS_CONF" 2>/dev/null | head -n1)"
-  [ -n "$taskbar_style" ] && log "taskbar style setting: ${taskbar_style}"
+  raw_taskbar_style="$(sed -n 's/^taskbar_style=//p' "$SETTINGS_CONF" 2>/dev/null | head -n1)"
+  taskbar_style="$(printf '%s' "$raw_taskbar_style" | tr -d '\r' | tr -d ' ')"
+  if [ "$taskbar_style" = "classic" ]; then
+    log "taskbar style effective: classic (setting: '${raw_taskbar_style}')"
+  else
+    log "taskbar style effective: smooth (setting: '${raw_taskbar_style}')"
+  fi
+  [ -n "$raw_taskbar_style" ] && log "taskbar style setting: ${raw_taskbar_style}"
   if [ "$DESKTOP_UID" != 0 ]; then
     chown -R "$DESKTOP_UID:$DESKTOP_GID" "${DESKTOP_HOME}/.config" 2>/dev/null || true
   fi
@@ -585,26 +591,85 @@ fi
 
 # PolicyKit and PackageKit: GNOME Software uses them to install and remove
 # .deb and Flatpak packages without systemd. Both run on the system bus.
-# polkitd: supervised with backoff (2s start, double, cap 30s, reset after >=60s run).
+# polkitd: supervised with backoff (2s start, double, cap 60s, reset after >=60s run).
 found_polkitd=0
 for pk in /usr/lib/polkit-1/polkitd /usr/libexec/polkitd; do
   if [ -x "$pk" ]; then
     found_polkitd=1
+    # Wait up to ~10s for system bus socket
+    bus_wait=0
+    while [ "$bus_wait" -lt 10 ] && [ ! -S /run/dbus/system_bus_socket ]; do
+      sleep 1
+      bus_wait=$((bus_wait + 1))
+    done
+    [ ! -S /run/dbus/system_bus_socket ] && log "warning: system bus socket not ready after ${bus_wait}s, starting polkitd anyway"
+
+    # Ensure polkitd group/user and directories exist
+    if ! getent group polkitd >/dev/null 2>&1; then
+      groupadd -r polkitd 2>/dev/null || true
+    fi
+    if ! getent passwd polkitd >/dev/null 2>&1; then
+      useradd -r -s /usr/sbin/nologin -d /var/lib/polkit-1 -g polkitd polkitd 2>/dev/null || true
+    fi
+    mkdir -p /var/lib/polkit-1 /etc/polkit-1/rules.d /usr/share/polkit-1/rules.d /run/polkit-1 2>/dev/null || true
+    chown polkitd:polkitd /var/lib/polkit-1 /run/polkit-1 2>/dev/null || true
+    chmod 0700 /var/lib/polkit-1 /run/polkit-1 2>/dev/null || true
+    chmod 0755 /etc/polkit-1/rules.d /usr/share/polkit-1/rules.d 2>/dev/null || true
+
     ( pk_delay=2
+      consec_quick=0
+      logged_pgrep_wait=0
       while :; do
+        if pgrep -x polkitd >/dev/null 2>&1; then
+          if [ "$logged_pgrep_wait" -eq 0 ]; then
+            log "polkitd: another instance already running, waiting..."
+            logged_pgrep_wait=1
+          fi
+          sleep 5
+          continue
+        fi
+        logged_pgrep_wait=0
         cap_log /tmp/polkitd.log 2097152
         t_start=$(date +%s)
-        "$pk" --no-debug >>/tmp/polkitd.log 2>&1
+
+        pk_uid="$(id -u polkitd 2>/dev/null || echo '')"
+        pk_gid="$(id -g polkitd 2>/dev/null || echo '')"
+        if [ -n "$pk_uid" ] && [ -n "$pk_gid" ] && command -v setpriv >/dev/null 2>&1; then
+          env HOME=/var/lib/polkit-1 USER=polkitd LOGNAME=polkitd XDG_RUNTIME_DIR=/run/polkit-1 DBUS_SYSTEM_BUS_ADDRESS=unix:path=/run/dbus/system_bus_socket PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin \
+            setpriv --reuid="$pk_uid" --regid="$pk_gid" --init-groups "$pk" --no-debug >>/tmp/polkitd.log 2>&1
+        else
+          log "error: setpriv or polkitd user unavailable (uid=$pk_uid, gid=$pk_gid); logging diagnostics and sleeping 300s"
+          id polkitd 2>&1 | while read -r l; do log "polkitd diag: $l"; done
+          ls -ld /var/lib/polkit-1 /run/polkit-1 2>&1 | while read -r l; do log "polkitd diag: $l"; done
+          ls -l /run/dbus/system_bus_socket 2>&1 | while read -r l; do log "polkitd diag: $l"; done
+          sleep 300
+          continue
+        fi
         code=$?
         duration=$(( $(date +%s) - t_start ))
         log "polkitd exited (code $code, ran ${duration}s); restarting in ${pk_delay}s"
-        sleep "$pk_delay"
+
         if [ "$duration" -ge 60 ]; then
           pk_delay=2
+          consec_quick=0
         else
           pk_delay=$((pk_delay * 2))
-          [ "$pk_delay" -gt 30 ] && pk_delay=30
+          [ "$pk_delay" -gt 60 ] && pk_delay=60
+          if [ "$duration" -lt 10 ]; then
+            consec_quick=$((consec_quick + 1))
+            if [ "$consec_quick" -ge 5 ]; then
+              log "polkitd: 5 consecutive runs <10s; diagnostics:"
+              id polkitd 2>&1 | while read -r l; do log "polkitd diag: $l"; done
+              ls -ld /var/lib/polkit-1 /run/polkit-1 2>&1 | while read -r l; do log "polkitd diag: $l"; done
+              ls -l /run/dbus/system_bus_socket 2>&1 | while read -r l; do log "polkitd diag: $l"; done
+              tail -n 20 /tmp/polkitd.log 2>&1 | while read -r l; do log "polkitd log: $l"; done
+              sleep 300
+              consec_quick=0
+              continue
+            fi
+          fi
         fi
+        sleep "$pk_delay"
       done ) &
     log "polkitd started ($pk, supervised)"
     break
@@ -750,17 +815,49 @@ fi
 # Snap is not part of Infinity OS.
 if command -v flatpak >/dev/null 2>&1; then
   (
-    attempt=1
-    while [ "$attempt" -le 12 ]; do
-      if flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo >/tmp/flathub.log 2>&1; then
-        log "flatpak: Flathub remote added (attempt $attempt)"
-        break
+    if flatpak remotes --columns=name 2>/dev/null | grep -qx flathub; then
+      log "Flathub repository already present"
+    else
+      dns_ok=1
+      if command -v getent >/dev/null 2>&1; then
+        dns_ok=0
+        d_cnt=1
+        while [ "$d_cnt" -le 20 ]; do
+          if getent hosts dl.flathub.org >/dev/null 2>&1; then
+            dns_ok=1
+            break
+          fi
+          d_cnt=$((d_cnt + 1))
+          sleep 15
+        done
       fi
-      log "flatpak: Flathub remote-add failed (attempt $attempt), retrying in 30s"
-      attempt=$((attempt + 1))
-      sleep 30
-    done
-    [ "$attempt" -gt 12 ] && log "flatpak: Flathub remote-add failed after 12 attempts"
+
+      if [ "$dns_ok" -eq 0 ]; then
+        log "flatpak: DNS for dl.flathub.org not ready; skipping Flathub add this boot"
+      else
+        a_cnt=1
+        add_ok=0
+        while [ "$a_cnt" -le 3 ]; do
+          if flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo >/tmp/flathub.log 2>&1; then
+            log "Flathub repository added successfully"
+            add_ok=1
+            break
+          fi
+          a_cnt=$((a_cnt + 1))
+          if [ "$a_cnt" -le 3 ]; then
+            sleep 15
+          fi
+        done
+
+        if [ "$add_ok" -eq 0 ]; then
+          log "Failed to add Flathub repository after 3 attempts"
+          tail -n 10 /tmp/flathub.log 2>/dev/null | while IFS= read -r line; do
+            log "flathub-log: $line"
+          done
+        fi
+      fi
+    fi
+
     log "flatpak available ($(flatpak --version 2>/dev/null | head -n1))"
   ) &
 fi
@@ -1013,18 +1110,18 @@ panel_watchdog() {
         fi
       fi
       now="$(date +%s)"
-      if [ $((now - started)) -gt 25 ] && [ ! -f "$heartbeat" ]; then
-        log "panel watchdog: infinity-panel heartbeat missing >25s after start (hung before first paint); restarting hung taskbar"
-        echo "infinity-panel: panel watchdog: heartbeat missing >25s after start; restarting hung taskbar" >> /tmp/infinity-desktop.log 2>/dev/null || true
+      if [ $((now - started)) -gt 45 ] && [ ! -f "$heartbeat" ]; then
+        log "panel watchdog: infinity-panel heartbeat missing >45s after start (hung before first paint); restarting hung taskbar"
+        echo "infinity-panel: panel watchdog: heartbeat missing >45s after start; restarting hung taskbar" >> /tmp/infinity-desktop.log 2>/dev/null || true
         kill_taskbar_pid "$panel_pid" TERM || true
         sleep 2
         kill_taskbar_pid "$panel_pid" KILL || true
         break
       fi
-      if [ $((now - started)) -gt 20 ] && [ -f "$heartbeat" ]; then
+      if [ $((now - started)) -gt 45 ] && [ -f "$heartbeat" ]; then
         hb_mtime="$(stat -c %Y "$heartbeat" 2>/dev/null || echo 0)"
         case "$hb_mtime" in ''|*[!0-9]*) hb_mtime=0 ;; esac
-        if [ "$hb_mtime" -gt 0 ] && [ $((now - hb_mtime)) -gt 15 ]; then
+        if [ "$hb_mtime" -gt 0 ] && [ $((now - hb_mtime)) -gt 30 ]; then
           log "panel watchdog: infinity-panel heartbeat stale for $((now - hb_mtime))s; restarting hung taskbar"
           echo "infinity-panel: panel watchdog: heartbeat stale; restarting hung taskbar" >> /tmp/infinity-desktop.log 2>/dev/null || true
           kill_taskbar_pid "$panel_pid" TERM || true
