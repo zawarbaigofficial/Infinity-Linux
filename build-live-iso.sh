@@ -294,11 +294,17 @@ install_rootfs_packages() {
     libgtk-4-1 libadwaita-1-0 polkitd calamares qt6-wayland \
     squashfs-tools e2fsprogs locales smartmontools libqt6svg6 \
     qml6-module-qtquick qml6-module-qtquick-window xkb-data \
-    console-setup btrfs-progs; do
+    console-setup btrfs-progs ffmpeg; do
     chroot "${ROOTFS}" env DEBIAN_FRONTEND=noninteractive \
       apt-get install -y --no-install-recommends "${pkg}" >/dev/null 2>&1 ||
       die "core package ${pkg} failed to install in ${DISTRO_SUITE}"
   done
+  # ffmpeg is core: the Infinity photo viewer needs the ffmpeg binary in
+  # PATH (/usr/bin/ffmpeg) for simple video playback and thumbnails, so a
+  # missing binary must fail the build instead of shipping without it.
+  chroot "${ROOTFS}" sh -c 'command -v ffmpeg >/dev/null 2>&1' ||
+    die "ffmpeg binary missing from PATH in rootfs"
+  log "ffmpeg in PATH: $(chroot "${ROOTFS}" ffmpeg -version 2>/dev/null | head -n1)"
   # Verify the schema GTK/libadwaita dark-mode sync depends on is present.
   chroot "${ROOTFS}" gsettings list-schemas 2>/dev/null |
     grep -qx 'org.gnome.desktop.interface' ||
