@@ -2614,6 +2614,11 @@ fn update_libinput(rc: &str, natural: bool, tap: bool) -> String {
 
 impl eframe::App for SettingsApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // First click on the titlebar close X closes the whole app.
+        if ctx.input(|i| i.viewport().close_requested()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
         self.poll_job();
         if let Some(scale) = self.pending_scale.take() {
             ctx.set_zoom_factor(scale.clamp(0.75, 2.0));
