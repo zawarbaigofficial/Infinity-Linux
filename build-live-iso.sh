@@ -1479,38 +1479,47 @@ EOF
     die "Infinity File Manager not found in ${APPS_DIR} (run rust-os/scripts/fetch-upstream-apps.sh)"
   fi
 
-  # Brave Browser (official Debian package extracted by the fetch script).
+  # Brave Browser: installed via apt inside the rootfs (not extracted), so
+  # dpkg registers brave-browser + brave-keyring and the installed system
+  # updates Brave from the Brave stable apt repo with apt update/upgrade,
+  # like Ubuntu packages. The fetch script supplies the archive keyring and
+  # a presence check; apt resolves the real dependencies in the rootfs.
   local brave="${APPS_DIR}/brave"
-  if [ -x "${brave}/opt/brave.com/brave/brave" ]; then
-    log "including Brave Browser"
-    rm -rf "${ROOTFS}/opt/brave.com"
-    mkdir -p "${ROOTFS}/opt/brave.com"
-    cp -a "${brave}/opt/brave.com/." "${ROOTFS}/opt/brave.com/"
-    chmod 0755 "${ROOTFS}/opt/brave.com/brave/brave" 2>/dev/null || true
-    if [ -d "${brave}/usr/share/icons" ]; then
-      mkdir -p "${ROOTFS}/usr/share/icons"
-      cp -a "${brave}/usr/share/icons/." "${ROOTFS}/usr/share/icons/" 2>/dev/null || true
+  local brave_keyring="${brave}/brave-browser-archive-keyring.gpg"
+  if [ -x "${brave}/opt/brave.com/brave/brave" ] && [ -s "${brave_keyring}" ]; then
+    log "installing Brave Browser via apt (Brave stable repo)"
+    install -Dm0644 "${brave_keyring}" \
+      "${ROOTFS}/usr/share/keyrings/brave-browser-archive-keyring.gpg"
+    mkdir -p "${ROOTFS}/etc/apt/sources.list.d"
+    cat > "${ROOTFS}/etc/apt/sources.list.d/brave-browser-release.list" <<'EOF'
+deb [signed-by=/usr/share/keyrings/brave-browser-archive-keyring.gpg arch=amd64] https://brave-browser-apt-release.s3.brave.com/ stable main
+EOF
+    chmod 0644 "${ROOTFS}/etc/apt/sources.list.d/brave-browser-release.list"
+    # No service starts inside the build chroot.
+    printf '#!/bin/sh\nexit 101\n' > "${ROOTFS}/usr/sbin/policy-rc.d"
+    chmod 0755 "${ROOTFS}/usr/sbin/policy-rc.d"
+    if ! chroot "${ROOTFS}" env DEBIAN_FRONTEND=noninteractive apt-get update -qq; then
+      rm -f "${ROOTFS}/usr/sbin/policy-rc.d"
+      die "apt-get update failed adding the Brave stable repo"
     fi
-    # Copy host shared libraries that Brave needs, ignoring the libraries that
-    # are already bundled inside /opt/brave.com/brave.
-    local blib
-    while IFS= read -r blib; do
-      [ -n "${blib}" ] && [ -f "${blib}" ] || continue
-      case "${blib}" in
-        "${brave}"*|/opt/*) continue ;;
-        /usr/lib/*|/lib/*) ;;
-        *) continue ;;
-      esac
-      if [ ! -f "${ROOTFS}${blib}" ]; then
-        mkdir -p "$(dirname "${ROOTFS}${blib}")"
-        cp -L "${blib}" "${ROOTFS}${blib}"
-        copy_lib_tree "${blib}"
-      fi
-    done < <(ldd "${brave}/opt/brave.com/brave/brave" 2>/dev/null | awk '/=> \//{print $3} /^\t\//{print $1}')
+    if ! chroot "${ROOTFS}" env DEBIAN_FRONTEND=noninteractive \
+        apt-get install -y --no-install-recommends brave-browser; then
+      rm -f "${ROOTFS}/usr/sbin/policy-rc.d"
+      die "apt-get install brave-browser failed in the rootfs"
+    fi
+    rm -f "${ROOTFS}/usr/sbin/policy-rc.d"
+    chroot "${ROOTFS}" apt-get clean || true
+    local brave_pkg
+    for brave_pkg in brave-browser brave-keyring; do
+      chroot "${ROOTFS}" dpkg-query -W -f='${Status}' "${brave_pkg}" 2>/dev/null |
+        grep -q 'install ok installed' ||
+        die "${brave_pkg} is not dpkg-registered in the rootfs; apt updates would not work"
+    done
+    log "Brave Browser $(chroot "${ROOTFS}" dpkg-query -W -f='${Version}' brave-browser 2>/dev/null) installed via apt"
     # Chromium's setuid sandbox helper keeps web content isolated.
     [ -f "${ROOTFS}/opt/brave.com/brave/chrome-sandbox" ] ||
       die "Brave chrome-sandbox helper is missing; refusing to ship an unsandboxed browser"
-    chown -R root:root "${ROOTFS}/opt/brave.com"
+    chown root:root "${ROOTFS}/opt/brave.com/brave/chrome-sandbox"
     chmod 4755 "${ROOTFS}/opt/brave.com/brave/chrome-sandbox"
     # Managed policy: Brave frame colour matches the Infinity titlebar.
     mkdir -p "${ROOTFS}/etc/brave/policies/managed"
@@ -1519,7 +1528,11 @@ EOF
   "BrowserThemeColor": "#181B24"
 }
 POLEOF
-    cat > "${ROOTFS}/usr/bin/brave-browser" <<'EOF'
+    # Theme wrapper in /usr/local/bin (session PATH puts it first): the
+    # brave-browser package owns /usr/bin/brave-browser, and apt upgrades
+    # must never fight or overwrite our wrapper.
+    mkdir -p "${ROOTFS}/usr/local/bin"
+    cat > "${ROOTFS}/usr/local/bin/brave-browser" <<'EOF'
 #!/bin/sh
 # The sandbox stays on (setuid chrome-sandbox helper). Unless the user picked
 # the light OS theme, force Brave's own tab/title strip dark so it never shows
@@ -1532,9 +1545,9 @@ if [ "$THEME_MODE" != "light" ]; then
 fi
 exec /opt/brave.com/brave/brave --no-first-run --password-store=basic $BRAVE_ARGS "$@"
 EOF
-    chmod 0755 "${ROOTFS}/usr/bin/brave-browser"
+    chmod 0755 "${ROOTFS}/usr/local/bin/brave-browser"
   else
-    warn "Brave Browser not found in ${APPS_DIR} (run rust-os/scripts/fetch-upstream-apps.sh)"
+    warn "Brave Browser or its archive keyring not found in ${APPS_DIR} (run rust-os/scripts/fetch-upstream-apps.sh); no Brave apt source left behind"
   fi
 
   # Infinity Task Manager (upstream GTK4 + Rust app, built from source by the
