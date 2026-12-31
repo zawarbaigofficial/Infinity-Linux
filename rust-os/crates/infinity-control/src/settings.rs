@@ -1154,6 +1154,47 @@ impl SettingsApp {
         });
     }
 
+    /// Create ~/.config/infinity-desktop/paths.txt if needed and open it
+    /// in Infinity Notepad so the user can add/remove PATH folders.
+    fn open_paths_editor(&mut self) {
+        let home = std::env::var("HOME").unwrap_or_default();
+        if home.is_empty() {
+            self.status = "HOME is not set; cannot open the PATH file".to_string();
+            return;
+        }
+        let dir = std::path::PathBuf::from(&home).join(".config/infinity-desktop");
+        if let Err(e) = fs::create_dir_all(&dir) {
+            self.status = format!("Could not create {}: {e}", dir.display());
+            return;
+        }
+        let file = dir.join("paths.txt");
+        if !file.exists() {
+            let template = format!(
+                "# Infinity OS user PATH\n\
+                 # One absolute folder per line, for example:\n\
+                 # {home}/.local/bin\n\
+                 # Blank lines and lines starting with # are ignored.\n\
+                 # Entries are added after the system folders at sign-in.\n\n\
+                 {home}/.local/bin\n"
+            );
+            if let Err(e) = fs::write(&file, template) {
+                self.status = format!("Could not create {}: {e}", file.display());
+                return;
+            }
+        }
+        match Command::new("infinity-notepad").arg(&file).spawn() {
+            Ok(_) => {
+                self.status = format!(
+                    "Opened {} in Infinity Notepad; changes apply at next sign-in",
+                    file.display()
+                );
+            }
+            Err(e) => {
+                self.status = format!("Could not start Infinity Notepad: {e}");
+            }
+        }
+    }
+
     fn draw_system(&mut self, ui: &mut egui::Ui) {
         section_title(ui, "System", "Computer name, hardware and power");
         card(ui, "Computer name", |ui| {
@@ -1167,6 +1208,21 @@ impl SettingsApp {
                     self.apply_hostname();
                 }
             });
+        });
+        card(ui, "Environment PATH", |ui| {
+            ui.label(
+                "Extra folders searched for programs, one absolute path per line. \
+                 Saved in ~/.config/infinity-desktop/paths.txt and applied to the \
+                 session PATH at next sign-in (system folders keep priority, so \
+                 ffmpeg and other system tools cannot be shadowed).",
+            );
+            ui.add_space(6.0);
+            if primary_button(ui, "Edit PATH in Infinity Notepad", true) {
+                self.open_paths_editor();
+            }
+            ui.add_space(4.0);
+            let current = std::env::var("PATH").unwrap_or_default();
+            ui.weak(format!("Current PATH: {current}"));
         });
         // Real memory usage from /proc/meminfo (kB).
         let meminfo = fs::read_to_string("/proc/meminfo").unwrap_or_default();
