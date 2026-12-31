@@ -28,6 +28,14 @@ path = "src/bin/infinity-notify.rs"
 name = "infinity-lock"
 path = "src/bin/infinity-lock.rs"
 
+[[bin]]
+name = "infinity-clipboard"
+path = "src/bin/infinity-clipboard.rs"
+
+[[bin]]
+name = "infinity-passwords"
+path = "src/bin/infinity-passwords.rs"
+
 [dependencies]
 ab_glyph = "0.2"
 eframe = "0.29"
@@ -41,3 +49,7 @@ wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 zbus = "4.4"
+argon2 = "0.5"
+chacha20poly1305 = "0.10"
+rand = "0.8"
+sha1 = "0.10"
