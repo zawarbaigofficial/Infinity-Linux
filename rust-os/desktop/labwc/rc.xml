@@ -55,8 +55,8 @@
     <font place="OnScreenDisplay"><name>DejaVu Sans</name><size>10</size></font>
   </theme>
 
-  <!-- Window switcher: Alt+Tab shows icons and titles. -->
-  <windowSwitcher show="yes" preview="no" outlines="yes" />
+  <!-- Window switcher: Alt+Tab / Alt+Shift+Tab with live thumbnails. -->
+  <windowSwitcher show="yes" preview="yes" style="thumbnail" outlines="yes" />
 
   <!-- Click a window to focus and raise it (the desktop background lives in
        the always-on-bottom layer and ignores focus requests, so it is never
@@ -126,10 +126,22 @@
     <keybind key="A-F4"><action name="Close" /></keybind>
     <keybind key="W-h"><action name="Iconify" /></keybind>
     <keybind key="W-l"><action name="Execute" command="infinity-lock" /></keybind>
+    <!-- Task View (Win+Tab): overview of all open windows. Show desktop
+         (Win+D): minimize all / restore. labwc 0.9.3 has no
+         ToggleShowDesktop action, so the panel does it via the foreign
+         toplevel protocol. -->
+    <keybind key="W-Tab"><action name="Execute" command="infinity-panel --toggle-taskview" /></keybind>
+    <keybind key="W-d"><action name="Execute" command="infinity-panel --show-desktop" /></keybind>
+    <!-- Snap tiling: Win+Left/Right halves, Win+Up maximize,
+         Win+Down minimize, Win+Ctrl+arrows quarters. -->
     <keybind key="W-Right"><action name="SnapToEdge" direction="right" /></keybind>
     <keybind key="W-Left"><action name="SnapToEdge" direction="left" /></keybind>
-    <keybind key="W-Up"><action name="SnapToEdge" direction="up" /></keybind>
-    <keybind key="W-Down"><action name="SnapToEdge" direction="down" /></keybind>
+    <keybind key="W-Up"><action name="ToggleMaximize" /></keybind>
+    <keybind key="W-Down"><action name="Iconify" /></keybind>
+    <keybind key="W-C-Left"><action name="SnapToEdge" direction="up-left" /></keybind>
+    <keybind key="W-C-Right"><action name="SnapToEdge" direction="up-right" /></keybind>
+    <keybind key="W-C-Up"><action name="SnapToEdge" direction="down-left" /></keybind>
+    <keybind key="W-C-Down"><action name="SnapToEdge" direction="down-right" /></keybind>
     <keybind key="W-a"><action name="ToggleMaximize" /></keybind>
     <keybind key="W-1"><action name="GoToDesktop" to="1" /></keybind>
     <keybind key="W-2"><action name="GoToDesktop" to="2" /></keybind>
@@ -272,6 +284,24 @@
       <fixedPosition>yes</fixedPosition>
       <action name="MoveTo" x="12" y="@Y_WINDOWPICK@" />
       <action name="ResizeTo" width="360" height="340" />
+      <action name="If">
+        <query omnipresent="no" />
+        <then>
+          <action name="ToggleAlwaysOnTop" />
+          <action name="ToggleOmnipresent" />
+        </then>
+      </action>
+      <action name="Raise" />
+    </windowRule>
+
+    <!-- Task View overview: centred above the taskbar (Win+Tab). -->
+    <windowRule identifier="infinity-taskview">
+      <serverDecoration>no</serverDecoration>
+      <skipTaskbar>yes</skipTaskbar>
+      <skipWindowSwitcher>yes</skipWindowSwitcher>
+      <fixedPosition>yes</fixedPosition>
+      <action name="MoveTo" x="@X_TASKVIEW@" y="@Y_TASKVIEW@" />
+      <action name="ResizeTo" width="@TASKVIEW_W@" height="@TASKVIEW_H@" />
       <action name="If">
         <query omnipresent="no" />
         <then>
