@@ -1502,13 +1502,14 @@ fn main() -> eframe::Result<()> {
     if std::env::var("SHELL").map(|s| s.is_empty()).unwrap_or(true) {
         std::env::set_var("SHELL", "/bin/bash");
     }
-    // Borderless background window sized to the output by labwc's
+    // Borderless background window sized to the full output by labwc's
     // `infinity-desktop` window rule (MoveTo/ResizeTo), which also puts it
     // in the always-on-bottom layer so every app window (and the taskbar)
-    // is always above it. It is deliberately NOT a fullscreen window: a
-    // fullscreen surface can cover the taskbar strip if the always-on-top
-    // toggle ever flips. The bottom strip is reserved for the taskbar via
-    // the labwc `<margin>` setting.
+    // is always above it. Wallpaper runs behind the floating taskbar pill
+    // so its transparent margins show wallpaper, never black edges. It is
+    // not a fullscreen-state window; the bottom strip is reserved for the
+    // taskbar via the labwc `<margin>` setting, and icon/menu layout here
+    // stays TASKBAR_H-aware so nothing hides under the pill.
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Infinity OS Desktop")
