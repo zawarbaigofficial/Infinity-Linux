@@ -15,8 +15,9 @@
 #  * Infinity Notepad — Rust/iced GUI editor:
 #    https://github.com/zawarbaigofficial/InfinityNotepad
 #    Built with cargo (binary `InfinityNotepad`, shipped as `infinity-notepad`).
-#  * Brave Browser — extracted from the official Debian package. Brave is the
-#    default web browser in the live image.
+#  * Brave Browser — official Debian package + archive keyring fetched here;
+#    build-live-iso.sh installs it via apt inside the rootfs so the installed
+#    system updates Brave from the Brave stable apt repo like Ubuntu packages.
 #  * Zorin OS themes and icon packs from github.com/ZorinOS for the GTK look.
 
 set -euo pipefail
@@ -164,10 +165,42 @@ fetch_infinity_file_manager() {
   log "Infinity File Manager ready in ${dest}"
 }
 
+# Fetch the Brave archive keyring next to the extracted browser. The ISO
+# build installs it to /usr/share/keyrings and writes the apt source, then
+# apt-installs brave-browser (which depends on brave-keyring) in the rootfs.
+fetch_brave_keyring() {
+  local dest="${APPS_DIR}/brave"
+  local keyring="${dest}/brave-browser-archive-keyring.gpg"
+  if [ -s "${keyring}" ]; then
+    return 0
+  fi
+  mkdir -p "${dest}"
+  log "downloading Brave archive keyring"
+  if ! curl --proto "=https" --proto-redir "=https" -fsSL --retry 3 --retry-delay 2 \
+      -o "${keyring}" \
+      "https://brave-browser-apt-release.s3.brave.com/brave-browser-archive-keyring.gpg"; then
+    log "Brave keyring download failed; skipping Brave Browser"
+    rm -f "${keyring}"
+    return 1
+  fi
+  if [ ! -s "${keyring}" ]; then
+    log "downloaded Brave keyring is empty; skipping Brave Browser"
+    rm -f "${keyring}"
+    return 1
+  fi
+  if command -v gpg >/dev/null 2>&1 && ! gpg --show-keys "${keyring}" >/dev/null 2>&1; then
+    log "downloaded Brave keyring is not a valid OpenPGP keyring; skipping Brave Browser"
+    rm -f "${keyring}"
+    return 1
+  fi
+  log "Brave archive keyring ready"
+}
+
 fetch_brave() {
   local dest="${APPS_DIR}/brave"
   if [ -x "${dest}/opt/brave.com/brave/brave" ]; then
     log "Brave Browser already present"
+    fetch_brave_keyring || true
     return 0
   fi
 
@@ -228,6 +261,7 @@ fetch_brave() {
   rm -rf "${work}" "${deb}"
   if [ -x "${dest}/opt/brave.com/brave/brave" ]; then
     log "Brave Browser ready in ${dest}"
+    fetch_brave_keyring || true
   else
     log "unexpected Brave package layout; skipping Brave Browser"
     rm -rf "${dest}"
