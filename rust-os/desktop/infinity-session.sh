@@ -210,6 +210,45 @@ if [ "$DESKTOP_UID" != 0 ]; then
 fi
 log "desktop user ${DESKTOP_USER} (uid ${DESKTOP_UID}), home ${DESKTOP_HOME}"
 
+# User PATH entries from ~/.config/infinity-desktop/paths.txt (edited via
+# Settings > System > Environment PATH, which opens the file in Infinity
+# Notepad). One absolute path per line; blank lines and # comments are
+# ignored. Entries are appended after the system directories so they can
+# never shadow /usr/bin tools (ffmpeg, brave-browser, ...). This script
+# starts as root, so validate strictly and never follow a symlinked file.
+apply_user_paths() {
+  paths_file="${DESKTOP_HOME}/.config/infinity-desktop/paths.txt"
+  [ -L "$paths_file" ] && return 0
+  [ -f "$paths_file" ] || return 0
+  user_paths=""
+  line_count=0
+  while IFS= read -r line || [ -n "$line" ]; do
+    line=$(printf '%s' "$line" | tr -d '\r')
+    line_count=$((line_count + 1))
+    [ "$line_count" -gt 32 ] && break
+    case "$line" in
+      ''|'#'*) continue ;;
+      /*) ;;
+      *) continue ;;
+    esac
+    case "$line" in
+      *:*|*[[:space:]]*|*..*) continue ;;
+    esac
+    [ "${#line}" -gt 255 ] && continue
+    [ -d "$line" ] || continue
+    case ":$PATH:$user_paths:" in
+      *":$line:"*) continue ;;
+    esac
+    user_paths="${user_paths:+$user_paths:}$line"
+  done < "$paths_file"
+  if [ -n "$user_paths" ]; then
+    PATH="$PATH:$user_paths"
+    export PATH
+    log "user PATH entries applied: $user_paths"
+  fi
+}
+apply_user_paths
+
 # labwc configuration: fill the screen-size placeholders in the rc.xml
 # template so the taskbar and popup windows are pinned to this screen, and
 # the bottom taskbar strip is reserved by <margin>.
@@ -266,6 +305,11 @@ prepare_labwc_config() {
   Y_NETWORK=$(( Y_TASKBAR - 12 - NETWORK_H ))
   Y_WINDOWMENU=$(( Y_TASKBAR - 12 - 520 ))
   Y_WINDOWPICK=$(( Y_TASKBAR - 12 - 340 ))
+  TASKVIEW_W=760; TASKVIEW_H=520
+  [ "$TASKVIEW_W" -gt $((SCREEN_W - 24)) ] && TASKVIEW_W=$((SCREEN_W - 24))
+  [ "$TASKVIEW_H" -gt $((Y_TASKBAR - 24)) ] && TASKVIEW_H=$((Y_TASKBAR - 24))
+  X_TASKVIEW=$(( (SCREEN_W - TASKVIEW_W) / 2 ))
+  Y_TASKVIEW=$(( Y_TASKBAR - 12 - TASKVIEW_H ))
   X_TOAST=$(( SCREEN_W - 360 - 14 ))
   Y_TOAST=$(( Y_TASKBAR - 10 - 54 ))
     X_DRIVES=$(( (SCREEN_W - 440) / 2 ))
@@ -281,6 +325,8 @@ prepare_labwc_config() {
   [ "$Y_DRIVES" -lt 0 ] && Y_DRIVES=0
   [ "$Y_WINDOWMENU" -lt 0 ] && Y_WINDOWMENU=0
   [ "$Y_WINDOWPICK" -lt 0 ] && Y_WINDOWPICK=0
+  [ "$Y_TASKVIEW" -lt 0 ] && Y_TASKVIEW=0
+  [ "$X_TASKVIEW" -lt 0 ] && X_TASKVIEW=0
   [ "$Y_POLKIT" -lt 0 ] && Y_POLKIT=0
   [ "$X_POLKIT" -lt 0 ] && X_POLKIT=0
   [ "$X_QUICK" -lt 0 ] && X_QUICK=0
@@ -306,6 +352,8 @@ prepare_labwc_config() {
     -e "s/@NETWORK_W@/${NETWORK_W}/g" -e "s/@NETWORK_H@/${NETWORK_H}/g" \
     -e "s/@Y_WINDOWMENU@/${Y_WINDOWMENU}/g" \
     -e "s/@Y_WINDOWPICK@/${Y_WINDOWPICK}/g" \
+    -e "s/@X_TASKVIEW@/${X_TASKVIEW}/g" -e "s/@Y_TASKVIEW@/${Y_TASKVIEW}/g" \
+    -e "s/@TASKVIEW_W@/${TASKVIEW_W}/g" -e "s/@TASKVIEW_H@/${TASKVIEW_H}/g" \
     -e "s/@X_TOAST@/${X_TOAST}/g" -e "s/@Y_TOAST@/${Y_TOAST}/g" \
     -e "s/@X_DRIVES@/${X_DRIVES}/g" -e "s/@Y_DRIVES@/${Y_DRIVES}/g" \
     -e "s/@X_POLKIT@/${X_POLKIT}/g" -e "s/@Y_POLKIT@/${Y_POLKIT}/g" \
