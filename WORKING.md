@@ -115,6 +115,15 @@ Rules:
 
 ## Work log
 
+### 2026-12-31 — Baig fixes Win11/normal DE behaviour: smooth taskbar black edges, instant terminal close, exit window, and Brave apt
+- **Agent:** code ONLY by free Gemini agents in parallel (gemini-3.5-flash / gemini-3.5-flash-lite, ~45k tokens total, $0); tasked/reviewed/applied/tested/pushed by InfinityLinuxManager subagent
+- **Commit:** pending
+- **Changed:** Fixed taskbar black edge artifacts by extending desktop wallpaper window height to full screen height behind the floating pill and softening the pill shadow; fixed close X button behavior so infinity-terminal and infinity-settings close the entire app on first click rather than leaving a blank frame; fixed terminal native window exit behavior on last tab close or EOF; and added robust Brave browser repository setup and apt installation during rootfs chroot building.
+- **Files:** `build-live-iso.sh`, `rust-os/scripts/fetch-upstream-apps.sh`, `rust-os/desktop/infinity-session.sh`, `rust-os/desktop/labwc/rc.xml`, `rust-os/crates/infinity-desktop/src/bin/infinity-panel.rs`, `rust-os/crates/infinity-desktop/src/bin/infinity-terminal.rs`, `rust-os/crates/infinity-desktop/src/terminal.rs`, `rust-os/crates/infinity-desktop/src/main.rs`, `rust-os/crates/infinity-control/src/settings.rs`, `WORKING.md`
+- **Checked:** cargo check --workspace PASS (2 pre-existing warnings); bash -n build-live-iso.sh + fetch-upstream-apps.sh; sh -n infinity-session.sh; rc.xml XML parse; git diff --check; chroot apt simulation on extracted 26.04 rootfs with Brave index: apt-cache policy candidate brave-browser 1.101.68 / brave-keyring 1.20, apt-get install -s resolves 5 new packages only. Local chroot apt-get update blocked by this VM egress proxy, CI runner network is the real test.
+- **Not checked:** new ISO QEMU desktop/taskbar screenshot, terminal exit/close-X clicks, Brave apt install in CI build, install attempt4 completion + installed reboot, real hardware.
+- **Next:** push via PAT (CI cancels superseded run 76), watch CI, download release ISO verify sha256, QEMU erase install attempt4 to Finish, reboot installed disk login testu, screenshots incl taskbar/terminal/Brave apt source.
+
 ### 2026-12-31 — Increase Calamares shellprocess timeouts and add progress echoes for slow TCG
 - **Agent:** code ONLY by free Gemini gemini-3.5-flash-lite agent (3,294 tokens, $0); tasked/reviewed/applied/tested by InfinityLinuxManager subagent
 - **Commit:** pending
