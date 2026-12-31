@@ -115,6 +115,43 @@ Rules:
 
 ## Work log
 
+### 2026-12-31 — ffmpeg in PATH, PATH editor, multitasking (Task View, show desktop, snap quarters)
+
+- **Agent:** InfinityLinuxManager tasking free Gemini agents (gemini-3.5-flash / flash-lite, ~16k tokens, $0), reviewed/integrated/tested
+- **Commit:** `pending`
+- **Changed:**
+1. Added `ffmpeg` core apt package to ISO build; `/usr/bin/ffmpeg` now in PATH and build fails if missing (required by future Rust photo viewer for video playback and thumbnails; checked GitHub repo list as of 2026-12-31: 8 repos exist, photo viewer repo not yet uploaded).
+2. Added PATH editor: Settings > System > Environment PATH card; clicking "Edit PATH in Infinity Notepad" creates/opens `~/.config/infinity-desktop/paths.txt`. Session script parses, validates, and appends valid entries after system directories at sign-in.
+3. Enhanced Multitasking and Window Management: Alt+Tab thumbnail window switcher preview; Win+Tab Task View overview popup (all window cards, switch/close); Win+D and taskbar right-edge click show desktop minimize/restore via foreign toplevel workaround (labwc 0.9.3 lacks native ToggleShowDesktop); window snap halves (Win+Left/Right), maximize (Win+Up), minimize (Win+Down), quarters (Win+Ctrl+arrows); shift+click taskbar icon spawns new window; existing grouping, window picker, indicators, and min-max-close behaviors retained.
+
+- **Files:**
+- `build-live-iso.sh`
+- `rust-os/desktop/infinity-session.sh`
+- `rust-os/desktop/labwc/rc.xml`
+- `rust-os/crates/infinity-control/src/settings.rs`
+- `rust-os/crates/infinity-desktop/src/bin/infinity-panel.rs`
+- `WORKING.md`
+
+- **Checked:**
+- `cargo check` workspace passes cleanly (2 pre-existing warnings).
+- `bash -n`, `sh -n`, and `rc.xml` XML parsing verified.
+- PATH parser simulation tested (valid entries appended, relative paths, colons, directory traversal, nonexistent paths, and duplicates correctly rejected).
+- Chroot apt simulation verified `ffmpeg` candidate `7:8.0.1-3ubuntu2` on resolute resolves successfully.
+- Previous ISO QEMU boot: smooth taskbar with no black edges (pixel-checked), terminal exit correctly closed window.
+
+- **Not checked:**
+- New ISO boot in QEMU.
+- Task View, show desktop, window quarters, and Alt+Tab thumbnails in QEMU runtime.
+- `ffmpeg` presence inside the fully built ISO.
+- PATH editor GUI end-to-end functionality.
+- Install-to-disk attempt 4 to Finish, reboot into installed OS, login, and screenshot capture.
+- Real hardware testing.
+
+- **Next:**
+- Run CI, download ISO, boot in QEMU to verify all multitasking features, show desktop, quarters, and Alt+Tab thumbnails.
+- Execute erase install attempt 4 to Finish, reboot, login, and take screenshots.
+- Check GitHub again for the photo viewer repository.
+
 ### 2026-12-31 — Baig fixes Win11/normal DE behaviour: smooth taskbar black edges, instant terminal close, exit window, and Brave apt
 - **Agent:** code ONLY by free Gemini agents in parallel (gemini-3.5-flash / gemini-3.5-flash-lite, ~45k tokens total, $0); tasked/reviewed/applied/tested/pushed by InfinityLinuxManager subagent
 - **Commit:** pending
