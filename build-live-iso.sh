@@ -1090,6 +1090,10 @@ MIMEEOF
 if ! pgrep -x infinity-desktop >/dev/null 2>&1; then
   infinity-desktop >>/tmp/infinity-desktop.log 2>&1 < /dev/null &
 fi
+# Clipboard history daemon (Win+V manager reads its store).
+if ! pgrep -f 'infinity-clipboard --daemon' >/dev/null 2>&1; then
+  infinity-clipboard --daemon >>/tmp/infinity-clipboard.log 2>&1 < /dev/null &
+fi
 EOF
   chmod 0755 "${home}/.config/labwc/autostart"
 
@@ -1111,6 +1115,8 @@ EOF
   write_desktop_entry "Brave Browser" "Web browser" "brave-browser %U" "brave-browser"
   write_desktop_entry "Infinity Task Manager" "Task manager and performance monitor" "infinity-task-manager" "infinity-task-manager"
   write_desktop_entry "Settings" "System, display, network and privacy settings" "infinity-settings" "infinity-settings"
+  write_desktop_entry "Clipboard" "Clipboard history, images and files (Win+V)" "infinity-clipboard" "infinity-clipboard"
+  write_desktop_entry "Passwords" "Encrypted password vault and generator (Win+Shift+P)" "infinity-passwords" "infinity-passwords"
   write_desktop_entry "Install Infinity OS" "Install Infinity OS to a disk (partitions, user, password, sudo)" "/usr/bin/infinity-install-gui" "infinity-installer"
   mkdir -p "${ROOTFS}/usr/share/icons/hicolor/scalable/apps"
   cat > "${ROOTFS}/usr/share/icons/hicolor/scalable/apps/infinity-installer.svg" <<'SVGEOF'
@@ -1206,6 +1212,9 @@ install_apps() {
   # Real compositor-managed terminal window (snap, maximize, Alt+Tab).
   install_binary "${bin}/infinity-terminal" "/usr/bin/infinity-terminal"
   install_binary "${bin}/infinity-settings" "/usr/bin/infinity-settings"
+  # Clipboard manager (Win+V, history daemon) and encrypted password vault.
+  install_binary "${bin}/infinity-clipboard" "/usr/bin/infinity-clipboard"
+  install_binary "${bin}/infinity-passwords" "/usr/bin/infinity-passwords"
   # Power and idle daemon: battery warnings, lid policy, idle timers.
   install_binary "${bin}/infinity-powerd" "/usr/bin/infinity-powerd"
   # PolicyKit authentication agent: Infinity auth dialog for polkitd.
