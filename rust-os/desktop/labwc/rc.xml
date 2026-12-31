@@ -7,7 +7,7 @@
   ~/.config/labwc/rc.xml. Defaults: 1366x768, taskbar height 56 px.
 
   Layout:
-    * infinity-desktop  background + shortcuts, height excludes taskbar, always-on-bottom
+    * infinity-desktop  background + shortcuts, full height (wallpaper behind floating taskbar), always-on-bottom
     * infinity-taskbar  bottom strip pinned by <margin>, always-on-top
     * infinity-start / -quick / -network / -windowmenu / -windowpick / -toast /
       -drives popup windows positioned above the taskbar, always-on-top
@@ -151,8 +151,10 @@
     <windowRule identifier="*brave*" serverDecoration="yes" />
     <windowRule identifier="*gnome-software*" serverDecoration="yes" />
 
-    <!-- Desktop background: fullscreen, borderless, always below every app
-         window. It never takes focus away from applications. -->
+    <!-- Desktop background: full-screen height (wallpaper runs behind the
+         floating taskbar pill so its transparent margins show wallpaper,
+         never black edges), borderless, always below every app window.
+         It never takes focus away from applications. -->
     <windowRule identifier="infinity-desktop">
       <serverDecoration>no</serverDecoration>
       <skipTaskbar>yes</skipTaskbar>
