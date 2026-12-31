@@ -242,7 +242,10 @@ prepare_labwc_config() {
   done
   TASKBAR_H=56
   Y_TASKBAR=$((SCREEN_H - TASKBAR_H))
-  DESKTOP_H=$((SCREEN_H - TASKBAR_H))
+  # Wallpaper spans the full height so the transparent margins around the
+  # floating smooth taskbar pill show wallpaper, not compositor black.
+  # The labwc bottom margin still keeps app windows above the taskbar strip.
+  DESKTOP_H=${SCREEN_H}
   # Start window is always expanded size (transparent); the menu card
   # inside shrinks when collapsed, so Expand needs no compositor resize.
   START_W=760; START_H=640
