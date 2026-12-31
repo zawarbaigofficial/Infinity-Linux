@@ -115,6 +115,15 @@ Rules:
 
 ## Work log
 
+### 2026-12-31 — Increase Calamares shellprocess timeouts and add progress echoes for slow TCG
+- **Agent:** code ONLY by free Gemini gemini-3.5-flash-lite agent (3,294 tokens, $0); tasked/reviewed/applied/tested by InfinityLinuxManager subagent
+- **Commit:** pending
+- **Changed:** (QEMU TCG evidence: install passed partition/mount/root-check/unpack 78,523 files/users/setup/target-setup, failed at infinity-final.sh 900s timeout no output, initrd 48MB generated, fstab/user/hostname correct, grubcfg/bootloader never ran so no /boot/grub; fix: final+target-setup timeout 900->3600, setup 600->1800, progress echoes in infinity-final.sh)
+- **Files:** `installer/calamares/modules/shellprocess-infinity-final.conf`, `installer/calamares/modules/shellprocess-infinity-target-setup.conf`, `installer/calamares/modules/shellprocess-infinity-setup.conf`, `installer/calamares/scripts/infinity-final.sh`, `WORKING.md`
+- **Checked:** YAML parse 3 confs (timeouts 3600/3600/1800); bash -n infinity-final.sh; final-script simulation on fake target (initrd present: progress echoes, skip generation, fstab verify, success)
+- **Not checked:** new ISO QEMU install completion + installed reboot, real hardware
+- **Next:** push, CI ISO, QEMU erase install to Finish + installed reboot login/desktop, then hardware
+
 ### 2026-12-31 — Fix Calamares shellprocess literal @@ROOT@@ bug and implement self-resolving guard
 - **Agent:** code ONLY by free Gemini agents (gemini-3.5-flash-lite + gemini-3.1-flash-lite, 10,648 tokens incl. one rejected draft, $0); tasked/reviewed/applied/tested by InfinityLinuxManager subagent.
 - **Commit:** pending

@@ -10,6 +10,7 @@ if [ -z "${ROOT}" ] || [ ! -d "${ROOT}" ] || [ "${ROOT}" = "/" ]; then
     exit 1
 fi
 
+echo "infinity-final: Checking NetworkManager polkit rules..."
 if [ -d "${ROOT}/etc/NetworkManager/system-connections" ]; then
     find "${ROOT}/etc/NetworkManager/system-connections" -type f -exec sed -i '/^auth-polkit=false$/d' {} + 2>/dev/null || true
 fi
@@ -20,12 +21,16 @@ if [ -n "$(find "${ROOT}/boot" -maxdepth 1 \( -name 'initrd.img-*' -o -name 'ini
 fi
 
 if [ "${HAS_INITRD}" -eq 0 ]; then
+    echo "infinity-final: Generating initramfs (this can take a long time on slow hardware/TCG)..."
     if ! chroot "${ROOT}" update-initramfs -c -k all; then
         echo "Error: failed to generate initramfs via update-initramfs." >&2
         exit 1
     fi
+else
+    echo "infinity-final: Valid initrd already exists, skipping generation."
 fi
 
+echo "infinity-final: Verifying kernel and initrd images..."
 if [ -z "$(find "${ROOT}/boot" -maxdepth 1 -name 'vmlinuz-*' -size +0c 2>/dev/null)" ] || \
    [ -z "$(find "${ROOT}/boot" -maxdepth 1 \( -name 'initrd.img-*' -o -name 'initramfs-*' \) -size +0c 2>/dev/null)" ]; then
     echo "Error: Missing valid kernel or initrd image in ${ROOT}/boot." >&2
@@ -33,6 +38,7 @@ if [ -z "$(find "${ROOT}/boot" -maxdepth 1 -name 'vmlinuz-*' -size +0c 2>/dev/nu
 fi
 
 # Verify /etc/fstab exists and contains a root mount line
+echo "infinity-final: Verifying /etc/fstab..."
 if [ ! -s "${ROOT}/etc/fstab" ]; then
     echo "Error: ${ROOT}/etc/fstab is missing or empty." >&2
     exit 1
@@ -42,5 +48,6 @@ if ! awk '$2 == "/" {found=1} END {exit !found}' "${ROOT}/etc/fstab"; then
     exit 1
 fi
 
+echo "infinity-final: Syncing filesystems..."
 sync
 echo "infinity-final script completed successfully."
