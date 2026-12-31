@@ -835,7 +835,16 @@ impl TaskbarApp {
 
             let was_dragging = is_dragging && self.drag_dx.abs() > 6.0;
             if resp.clicked() && !was_dragging {
-                if entry.builtin == Some(AppId::Network) {
+                // Shift+click opens a new window of the app (Windows 11
+                // behaviour) instead of switching to the existing one.
+                let shift = ctx.input(|i| i.modifiers.shift);
+                if shift && entry.builtin != Some(AppId::Network) {
+                    if let Some(id) = entry.builtin {
+                        launch_external(id);
+                    } else if let Some(d) = &entry.desktop {
+                        launch_desktop_app(d);
+                    }
+                } else if entry.builtin == Some(AppId::Network) {
                     apps::toggle_popup("network", &["--network"]);
                 } else if entry.windows.is_empty() {
                     let ok = if let Some(id) = entry.builtin {
@@ -931,6 +940,20 @@ impl TaskbarApp {
         );
         if clock_resp.clicked() {
             apps::toggle_popup("quick", &["--quick"]);
+        }
+        // Show-desktop strip at the far right edge (Windows 11): click to
+        // minimize every app window, click again to restore them.
+        let desk_rect = Rect::from_min_size(
+            Pos2::new(bar_rect.right() - 6.0, bar_rect.top()),
+            Vec2::new(6.0, bar_rect.height()),
+        );
+        let desk_resp = ui.interact(desk_rect, egui::Id::new("tb-show-desktop"), egui::Sense::click());
+        if desk_resp.hovered() {
+            p.rect_filled(desk_rect, Rounding::same(2.0), pal().elevated);
+            desk_resp.clone().on_hover_text("Show desktop (Win+D)");
+        }
+        if desk_resp.clicked() {
+            let _ = Command::new("infinity-panel").arg("--show-desktop").spawn();
         }
         right = clock_rect.left() - 8.0;
 
@@ -2857,6 +2880,275 @@ impl eframe::App for TaskbarMenuApp {
 }
 
 // ---------------------------------------------------------------------------
+// Task View (Win+Tab): overview of every open window, click to switch.
+// Alt+Tab thumbnails come from labwc's windowSwitcher; this is the
+// persistent overview. Cards show title, app and state (the foreign
+// toplevel protocol does not provide window thumbnails).
+// ---------------------------------------------------------------------------
+
+/// Shell-owned windows that are not user applications.
+const SHELL_APP_IDS: &[&str] = &[
+    "infinity-desktop",
+    "infinity-taskbar",
+    "infinity-start",
+    "infinity-quick",
+    "infinity-network",
+    "infinity-windowmenu",
+    "infinity-windowpick",
+    "infinity-taskview",
+    "infinity-toast",
+    "infinity-drives",
+    "infinity-lock",
+];
+
+fn is_shell_window(w: &WindowInfo) -> bool {
+    SHELL_APP_IDS.contains(&w.app_id.as_str())
+}
+
+struct TaskViewApp {
+    list: Option<WindowList>,
+    prefs: DesktopPrefs,
+    close: PopupClose,
+}
+
+impl TaskViewApp {
+    fn new(_cc: &eframe::CreationContext<'_>) -> Self {
+        Self {
+            list: WindowList::start(),
+            prefs: system::load_prefs(),
+            close: PopupClose::new(),
+        }
+    }
+}
+
+impl eframe::App for TaskViewApp {
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        [0.0, 0.0, 0.0, 0.0]
+    }
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.close.check(ctx) {
+            close_self(ctx);
+            return;
+        }
+        ctx.request_repaint_after(Duration::from_millis(150));
+        let mut wins: Vec<WindowInfo> = Vec::new();
+        if let Some(list) = &self.list {
+            if let Ok(guard) = list.list.lock() {
+                wins = guard
+                    .iter()
+                    .filter(|w| !is_shell_window(w))
+                    .cloned()
+                    .collect();
+            }
+        }
+        let mut cmd: Option<(u64, WindowCmd)> = None;
+        let mut close_popup = false;
+        let accent = self.prefs.accent;
+        egui::CentralPanel::default()
+            .frame(menu_popup_frame())
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Task View").size(16.0).strong());
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if icon_close_button(ui) {
+                            close_popup = true;
+                        }
+                    });
+                });
+                ui.label(
+                    RichText::new(format!(
+                        "{} open windows · click a card to switch · Win+Tab",
+                        wins.len()
+                    ))
+                    .size(11.0)
+                    .color(pal().text_dim),
+                );
+                ui.add_space(6.0);
+                if wins.is_empty() {
+                    ui.label(
+                        RichText::new("No open windows")
+                            .size(12.0)
+                            .color(pal().text_dim),
+                    );
+                }
+                let list_h = (ui.available_height() - 4.0).max(120.0);
+                egui::ScrollArea::vertical()
+                    .id_salt("taskview-scroll")
+                    .max_height(list_h)
+                    .auto_shrink([false, false])
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+                    .show(ui, |ui| {
+                        // Three cards per row.
+                        for row in wins.chunks(3) {
+                            ui.columns(3, |cols| {
+                                for (i, w) in row.iter().enumerate() {
+                                    let ui = &mut cols[i];
+                                    egui::Frame::none()
+                                        .fill(if w.activated {
+                                            pal().elevated
+                                        } else {
+                                            pal().surface
+                                        })
+                                        .rounding(Rounding::same(10.0))
+                                        .inner_margin(Margin::same(10.0))
+                                        .stroke(Stroke::new(
+                                            1.0,
+                                            if w.activated { accent } else { pal().border },
+                                        ))
+                                        .show(ui, |ui| {
+                                            ui.set_width(ui.available_width());
+                                            ui.set_min_height(96.0);
+                                            ui.horizontal(|ui| {
+                                                let label: String =
+                                                    if w.title.chars().count() > 26 {
+                                                        let mut t: String =
+                                                            w.title.chars().take(25).collect();
+                                                        t.push('…');
+                                                        t
+                                                    } else {
+                                                        w.title.clone()
+                                                    };
+                                                ui.label(RichText::new(label).size(13.0).strong());
+                                                ui.with_layout(
+                                                    egui::Layout::right_to_left(
+                                                        egui::Align::Center,
+                                                    ),
+                                                    |ui| {
+                                                        if icon_close_button(ui) {
+                                                            cmd = Some((w.id, WindowCmd::Close));
+                                                        }
+                                                    },
+                                                );
+                                            });
+                                            ui.label(
+                                                RichText::new(&w.app_id)
+                                                    .size(11.0)
+                                                    .color(pal().text_dim),
+                                            );
+                                            ui.add_space(6.0);
+                                            ui.horizontal(|ui| {
+                                                if w.activated {
+                                                    ui.label(
+                                                        RichText::new("Focused")
+                                                            .size(10.5)
+                                                            .color(accent),
+                                                    );
+                                                }
+                                                if w.minimized {
+                                                    ui.label(
+                                                        RichText::new("Minimized")
+                                                            .size(10.5)
+                                                            .color(pal().text_dim),
+                                                    );
+                                                }
+                                                if w.maximized {
+                                                    ui.label(
+                                                        RichText::new("Maximized")
+                                                            .size(10.5)
+                                                            .color(pal().text_dim),
+                                                    );
+                                                }
+                                            });
+                                            ui.add_space(6.0);
+                                            if ui
+                                                .add_sized(
+                                                    [ui.available_width(), 26.0],
+                                                    egui::Button::new(
+                                                        RichText::new("Switch").size(12.0),
+                                                    )
+                                                    .rounding(Rounding::same(6.0)),
+                                                )
+                                                .clicked()
+                                            {
+                                                cmd = Some((w.id, WindowCmd::Activate));
+                                            }
+                                        });
+                                }
+                            });
+                            ui.add_space(8.0);
+                        }
+                    });
+            });
+        if let Some((id, c)) = cmd {
+            if let Some(list) = &self.list {
+                if matches!(c, WindowCmd::Activate) {
+                    list.send(id, WindowCmd::Unminimize);
+                }
+                list.send(id, c);
+                std::thread::sleep(Duration::from_millis(80));
+            }
+            if !matches!(c, WindowCmd::Close) {
+                close_self(ctx);
+            }
+        }
+        if close_popup {
+            close_self(ctx);
+        }
+    }
+}
+
+/// Show desktop (Win+D / taskbar edge): minimize every app window, or
+/// restore the windows the previous show-desktop minimized. labwc 0.9.3
+/// has no ToggleShowDesktop action, so this uses the foreign toplevel
+/// protocol. Saved windows are matched by app_id + title because
+/// protocol ids differ between connections.
+fn show_desktop_toggle() {
+    let Some(list) = WindowList::start() else {
+        return;
+    };
+    // Let the window list populate.
+    std::thread::sleep(Duration::from_millis(600));
+    let wins: Vec<WindowInfo> = match list.list.lock() {
+        Ok(guard) => guard
+            .iter()
+            .filter(|w| !is_shell_window(w))
+            .cloned()
+            .collect(),
+        Err(_) => return,
+    };
+    let home = std::env::var("HOME").unwrap_or_default();
+    let state = std::path::PathBuf::from(&home).join(".cache/infinity-os/show-desktop.txt");
+    let visible: Vec<&WindowInfo> = wins.iter().filter(|w| !w.minimized).collect();
+    if !visible.is_empty() {
+        if let Some(parent) = state.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let mut saved = String::new();
+        for w in &visible {
+            saved.push_str(&format!("{}\t{}\n", w.app_id, w.title));
+            list.send(w.id, WindowCmd::Minimize);
+        }
+        let _ = fs::write(&state, saved);
+    } else {
+        let saved: Vec<(String, String)> = fs::read_to_string(&state)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| {
+                let mut parts = l.splitn(2, '\t');
+                Some((parts.next()?.to_string(), parts.next()?.to_string()))
+            })
+            .collect();
+        let mut last: Option<u64> = None;
+        for w in wins.iter().filter(|w| w.minimized) {
+            if saved.is_empty()
+                || saved
+                    .iter()
+                    .any(|(app, title)| app == &w.app_id && title == &w.title)
+            {
+                list.send(w.id, WindowCmd::Unminimize);
+                last = Some(w.id);
+            }
+        }
+        if let Some(id) = last {
+            list.send(id, WindowCmd::Activate);
+        }
+        let _ = fs::remove_file(&state);
+    }
+    // Let the commands flush before this one-shot process exits.
+    std::thread::sleep(Duration::from_millis(250));
+}
+
+// ---------------------------------------------------------------------------
 // Window picker: all windows of one taskbar group
 // ---------------------------------------------------------------------------
 
@@ -3687,6 +3979,23 @@ fn main() -> eframe::Result<()> {
                 Some("windowpick"),
                 move |cc| WindowPickApp::new(cc, key),
             )
+        }
+        "--taskview" => run_window(
+            "Task View",
+            "infinity-taskview",
+            [760.0, 520.0],
+            Some("taskview"),
+            TaskViewApp::new,
+        ),
+        // Win+Tab: open Task View, or close it when already open.
+        "--toggle-taskview" => {
+            apps::toggle_popup("taskview", &["--taskview"]);
+            Ok(())
+        }
+        // Win+D: minimize all app windows / restore them.
+        "--show-desktop" => {
+            show_desktop_toggle();
+            Ok(())
         }
         "--toast" => {
             let msg = args.get(1..).map(|a| a.join(" ")).unwrap_or_default();
