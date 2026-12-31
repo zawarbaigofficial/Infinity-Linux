@@ -1700,6 +1700,12 @@ install_calamares_config() {
   grep -q 'filesystem: "ext4"' "${dest}/modules/partition.conf" || die "partition.conf missing filesystem: \"ext4\""
   grep -q 'size: "100%"' "${dest}/modules/partition.conf" || die "partition.conf missing size: \"100%\""
   [ -x "${dest}/scripts/infinity-root-check.sh" ] || die "infinity-root-check.sh is missing or not executable"
+  if grep -rnI '@@' "${dest}/"; then
+    die "Unsubstituted @@ placeholders remain under ${dest}"
+  fi
+  for conf in shellprocess-infinity-root-check.conf shellprocess-infinity-setup.conf shellprocess-infinity-final.conf; do
+    grep -Fq "'\${ROOT}'" "${dest}/modules/${conf}" || die "${conf} does not contain quoted '\${ROOT}'"
+  done
 
   ln_mount=$(grep -n '^[[:space:]]*- mount$' "${dest}/settings.conf" | cut -d: -f1 || true)
   ln_check=$(grep -n '^[[:space:]]*- shellprocess@infinity-root-check$' "${dest}/settings.conf" | cut -d: -f1 || true)

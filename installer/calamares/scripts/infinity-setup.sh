@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Infinity OS setup script executed as root inside the live target system ($1 = @@ROOT@@)
+# Infinity OS setup script executed as root inside the live target system ($1 = ${ROOT})
 # Prior to user creation and cleanup stages, this script prepares the skeleton user environment
 # and preserves live-session configurations for newly provisioned user accounts.
 

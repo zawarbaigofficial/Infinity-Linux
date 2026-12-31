@@ -2,16 +2,58 @@
 set -eu
 
 target="${1:-}"
-if [ -z "$target" ]; then
-    echo "ERROR: Missing required target mountpoint argument" >&2
+
+# Self-resolving guard: handle unexpanded or missing placeholders gracefully
+case "$target" in
+    ""|*"@""@"*|'${ROOT}'|'$ROOT'|'{ROOT}')
+        echo "WARNING: Target argument '$target' is empty or an unexpanded placeholder. Auto-detecting target from /proc/mounts..." >&2
+
+        resolved_target=""
+        seen_mnts=""
+        resolved_count=0
+
+        while read -r dev mnt fstype rest; do
+            case "$mnt" in
+                /tmp/calamares-root-?*)
+                    relative="${mnt#/tmp/calamares-root-}"
+                    case "$relative" in */*) continue ;; esac
+
+                    case "$dev" in
+                        /dev/*)
+                            case "$fstype" in
+                                ext4|btrfs|xfs)
+                                    case " $seen_mnts " in
+                                        *" $mnt "*) continue ;;
+                                    esac
+                                    seen_mnts="$seen_mnts $mnt"
+                                    resolved_target="$mnt"
+                                    resolved_count=$((resolved_count + 1))
+                                    ;;
+                            esac
+                            ;;
+                    esac
+                    ;;
+            esac
+        done < /proc/mounts
+
+        if [ "$resolved_count" -eq 1 ] && [ -n "$resolved_target" ]; then
+            echo "INFO: Successfully auto-resolved target mountpoint to '$resolved_target'" >&2
+            target="$resolved_target"
+        else
+            echo "ERROR: Auto-detection failed: found $resolved_count candidate mountpoints (expected exactly 1)" >&2
+            exit 1
+        fi
+        ;;
+esac
+
+if [ "$target" = "/" ]; then
+    echo "ERROR: Target path cannot be root filesystem '/' when running installation guard" >&2
     exit 1
 fi
 
-if [ "$target" != "/" ]; then
-    case "$target" in
-        */) target="${target%?}" ;;
-    esac
-fi
+case "$target" in
+    */) target="${target%?}" ;;
+esac
 
 if [ ! -d "$target" ]; then
     echo "ERROR: Target path '$target' is not a directory" >&2
@@ -48,7 +90,7 @@ case "$target_fstype" in
     ext4|btrfs|xfs)
         ;;
     *)
-        echo "WARNING: Unexpected filesystem type '$target_fstype' on '$target'" >&2
+        echo "WARNING: Unexpected filesystem type '$target_fstype' on '$target'"
         ;;
 esac
 

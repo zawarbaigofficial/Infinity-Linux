@@ -115,6 +115,20 @@ Rules:
 
 ## Work log
 
+### 2026-12-31 — Fix Calamares shellprocess literal @@ROOT@@ bug and implement self-resolving guard
+- **Agent:** code ONLY by free Gemini agents (gemini-3.5-flash-lite + gemini-3.1-flash-lite, 10,648 tokens incl. one rejected draft, $0); tasked/reviewed/applied/tested by InfinityLinuxManager subagent.
+- **Commit:** pending
+- **Changed:**
+- Fixed Calamares shellprocess configurations (`shellprocess-infinity-root-check.conf`, `shellprocess-infinity-setup.conf`, `shellprocess-infinity-final.conf`) to pass `'${ROOT}'` instead of literal `@@ROOT@@` which caused 9% installation failures.
+- Updated `infinity-root-check.sh` with a robust self-resolving guard that automatically detects target mountpoints matching `/tmp/calamares-root-*` if placeholder/empty arguments are passed.
+- Explicitly disallowed root mountpoint `/` in `infinity-root-check.sh`.
+- Added strict assertions in `build-live-iso.sh` to ensure no `@@` placeholders remain under Calamares config destination and all three shellprocess configs correctly reference `'${ROOT}'`.
+- Cleaned up unexpanded comments in `infinity-setup.sh`.
+- **Files:** `installer/calamares/modules/shellprocess-infinity-root-check.conf`, `installer/calamares/modules/shellprocess-infinity-setup.conf`, `installer/calamares/modules/shellprocess-infinity-final.conf`, `installer/calamares/scripts/infinity-root-check.sh`, `installer/calamares/scripts/infinity-setup.sh`, `build-live-iso.sh`, `WORKING.md`
+- **Checked:** YAML parse of 3 shellprocess confs (commands show quoted '${ROOT}'); sh -n + dash -n root-check, bash -n build-live-iso.sh + infinity-setup.sh; guard simulation 15 cases PASS (placeholder/empty/'${ROOT}' resolve unique /tmp/calamares-root-* ext4/btrfs, none/two candidates fail-closed, duplicate mountpoint OK, EFI submount ignored, '/' rejected, tmpfs/overlay rejected, <4GiB rejected); build assert simulation PASS (clean tree incl. binary @@ bytes in PNG passes, reintroduced @@ or missing '${ROOT}' dies); grep confirms no @@ left under installer/calamares.
+- **Not checked:** CI/ISO/QEMU install+reboot, real hardware.
+- **Next:** push, CI, download ISO, QEMU erase install completion + installed reboot, then hardware.
+
 ### 2026-12-30 — Calamares erase-disk root partition missing: explicit layout + pre-unpack guard
 - **Agent:** InfinityLinuxManager subagent (code ONLY by free Gemini agents, 16,977 tokens total incl. rejected drafts, $0; tasked/reviewed/applied/tested by subagent, NOT pushed; exec-mode quick fix by free Gemini gemini-3.5-flash-lite)
 - **Commit:** pending
