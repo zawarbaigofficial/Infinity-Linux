@@ -115,6 +115,8 @@
     <keybind key="C-S-Escape"><action name="Execute" command="/usr/bin/infinity-task-manager" /></keybind>
     <keybind key="W-b"><action name="Execute" command="brave-browser" /></keybind>
     <keybind key="W-n"><action name="Execute" command="infinity-notepad" /></keybind>
+    <keybind key="W-v"><action name="Execute" command="infinity-clipboard" /></keybind>
+    <keybind key="W-S-p"><action name="Execute" command="infinity-passwords" /></keybind>
     <keybind key="W-s"><action name="Execute" command="gnome-software" /></keybind>
     <keybind key="A-space"><action name="ShowMenu" menu="client-menu" /></keybind>
     <keybind key="W-S-s"><action name="Execute" command="infinity-screenshot" /></keybind>
