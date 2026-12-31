@@ -30,6 +30,13 @@ impl TerminalApp {
 
 impl eframe::App for TerminalApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // First click on the labwc titlebar close X closes the whole app
+        // (all tabs), not one tab at a time.
+        if ctx.input(|i| i.viewport().close_requested()) {
+            self.terminal.close_all();
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
         self.terminal.poll();
         self.terminal.handle_hotkeys(ctx);
         self.terminal.draw(ctx, ctx.screen_rect(), true);
