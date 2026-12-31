@@ -10,6 +10,8 @@
 //! separate normal Wayland window managed by labwc.
 
 pub mod apps;
+pub mod clipboard;
+pub mod vault;
 pub mod icons;
 pub mod network;
 pub mod notify;
