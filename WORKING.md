@@ -115,6 +115,37 @@ Rules:
 
 ## Work log
 
+### 2026-12-31 — Clipboard and Password Manager Integration
+
+- **Agent:** Gemini (Parallel Agents) & InfinityLinuxManager
+- **Commit pending:** Yes
+- **Changed:**
+  - Implemented secure Clipboard Manager (`Win+V`) with daemon autostart, text/image/file history, search, pinning, large file copy/move progress/cancel, secret filtering (`passwordManagerHint` & vault skip marker), strict `0700`/`0600` permissions, and 200-item history cap.
+  - Implemented Password Manager (`Win+Shift+P`) using Argon2id (64MiB, 3 iterations) + ChaCha20Poly1305 encryption, password/passphrase generator, TOTP support, search, 30s auto-clear clipboard, secure autofill (`Ctrl+V` clipboard injection, never via argv), 5-minute auto-lock, encrypted backups (export/import), and plain CSV import/export with explicit confirmation and `0600` permissions.
+  - Added desktop entry shortcuts and binary installations for both tools.
+- **Files:**
+  - `src/clipboard.rs`
+  - `src/vault.rs`
+  - `src/bin/infinity-clipboard.rs`
+  - `src/bin/infinity-passwords.rs`
+  - `src/lib.rs`
+  - `Cargo.toml`
+  - `Cargo.lock`
+  - `rc.xml`
+  - `build-live-iso.sh`
+  - `WORKING.md`
+- **Checked:**
+  - Ran `cargo check` across workspace successfully.
+  - Ran `cargo test` for `infinity-desktop` library (19 tests passed including vault roundtrip, wrong password handling, tampering detection, password generator, TOTP, and CSV import/export).
+  - Validated shell scripts with `bash -n`.
+  - Validated Openbox `rc.xml` configuration parsing.
+- **Not checked:**
+  - End-to-end QEMU GUI verification.
+  - Live daemon clipboard capture under actual desktop session.
+  - Browser autofill integration in Brave.
+  - Real hardware testing.
+- **Next:** Proceed with CI ISO QEMU verification and installation attempt 4.
+
 ### 2026-12-31 — ffmpeg in PATH, PATH editor, multitasking (Task View, show desktop, snap quarters)
 
 - **Agent:** InfinityLinuxManager tasking free Gemini agents (gemini-3.5-flash / flash-lite, ~16k tokens, $0), reviewed/integrated/tested
