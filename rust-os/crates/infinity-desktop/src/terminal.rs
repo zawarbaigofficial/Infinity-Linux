@@ -323,9 +323,25 @@ impl InfinityTerminal {
             }
         }
         self.tabs.clear();
+        self.open = false;
+        self.minimized = false;
+        self.settings_open = false;
+    }
+
+    /// Close the whole terminal app (all tabs), e.g. first click on the
+    /// window close X. Idempotent; on_exit may call shutdown again.
+    pub fn close_all(&mut self) {
+        self.shutdown();
     }
 
     pub fn draw(&mut self, ctx: &egui::Context, screen: Rect, focus: bool) {
+        // Native window: last tab ended (exit command, Ctrl+D, last tab
+        // closed) -> close the whole window now. This check must come
+        // before the !open early return, or the blank window stays open.
+        if self.native && (!self.open || self.tabs.is_empty()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
         if !self.open || self.minimized {
             return;
         }
