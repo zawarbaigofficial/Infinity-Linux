@@ -636,12 +636,14 @@ impl TaskbarApp {
                 Pos2::new(bar.right() - 12.0, bar.bottom() - 6.0),
             );
             let radius = pill.height() * 0.5;
-            let s1 = Rect::from_min_max(pill.min + Vec2::new(-2.0, 2.0), pill.max + Vec2::new(2.0, 2.0));
-            let s2 = Rect::from_min_max(pill.min + Vec2::new(-1.0, 3.0), pill.max + Vec2::new(1.0, 3.0));
-            let s3 = Rect::from_min_max(pill.min + Vec2::new(0.0, 4.0), pill.max + Vec2::new(0.0, 4.0));
-            p.rect_filled(s1, Rounding::same(22.0), Color32::from_black_alpha(28));
-            p.rect_filled(s2, Rounding::same(22.0), Color32::from_black_alpha(18));
-            p.rect_filled(s3, Rounding::same(22.0), Color32::from_black_alpha(10));
+            // Soft shadow kept inside the taskbar strip: larger offsets
+            // clipped at the window bottom into a black band under the pill.
+            let s1 = Rect::from_min_max(pill.min + Vec2::new(-2.0, 1.0), pill.max + Vec2::new(2.0, 1.0));
+            let s2 = Rect::from_min_max(pill.min + Vec2::new(-1.0, 2.0), pill.max + Vec2::new(1.0, 2.0));
+            let s3 = Rect::from_min_max(pill.min + Vec2::new(0.0, 3.0), pill.max + Vec2::new(0.0, 3.0));
+            p.rect_filled(s1, Rounding::same(22.0), Color32::from_black_alpha(20));
+            p.rect_filled(s2, Rounding::same(22.0), Color32::from_black_alpha(12));
+            p.rect_filled(s3, Rounding::same(22.0), Color32::from_black_alpha(6));
             p.rect_filled(pill, Rounding::same(radius), palette.panel_acrylic);
             let hi_color = if palette.light { Color32::from_white_alpha(40) } else { Color32::from_white_alpha(18) };
             p.line_segment(
