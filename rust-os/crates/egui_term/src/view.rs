@@ -346,9 +346,13 @@ fn process_keyboard_event(
         },
         egui::Event::Paste(text) => {
             if modifiers.shift {
-                InputAction::BackendCall(BackendCommand::Write(
-                    text.as_bytes().to_vec(),
-                ))
+                // Bracketed paste: shell/editor inserts, never executes
+                // line-by-line. Strip embedded end-marker.
+                let clean = text.replace("\x1b[201~", "");
+                let mut bytes = b"\x1b[200~".to_vec();
+                bytes.extend_from_slice(clean.as_bytes());
+                bytes.extend_from_slice(b"\x1b[201~");
+                InputAction::BackendCall(BackendCommand::Write(bytes))
             } else {
                 InputAction::BackendCall(BackendCommand::Write(vec![0x16]))
             }
