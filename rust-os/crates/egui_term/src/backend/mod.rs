@@ -150,7 +150,7 @@ impl TerminalBackend {
         settings: BackendSettings,
     ) -> Result<Self> {
         let pty_config = tty::Options {
-            shell: Some(tty::Shell::new(settings.shell, vec![])),
+            shell: Some(tty::Shell::new(settings.shell, settings.shell_args)),
             working_directory: settings.working_directory,
             ..tty::Options::default()
         };
@@ -585,7 +585,7 @@ mod tests {
     #[test]
     fn test_pty_sigint_ctrl_c() {
         let (tx, _rx) = channel();
-        let mut backend = TerminalBackend::new(99, egui::Context::default(), tx, BackendSettings { shell: "/bin/sh".into(), working_directory: None }).unwrap();
+        let mut backend = TerminalBackend::new(99, egui::Context::default(), tx, BackendSettings { shell: "/bin/sh".into(), shell_args: Vec::new(), working_directory: None }).unwrap();
         backend.process_command(BackendCommand::Write(b"sleep 30\n".to_vec()));
         std::thread::sleep(std::time::Duration::from_millis(700));
         backend.process_command(BackendCommand::Write(vec![3]));
