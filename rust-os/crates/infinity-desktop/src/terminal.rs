@@ -10,7 +10,7 @@
 use std::env;
 use std::fs;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender};
 
 use eframe::egui::{
@@ -1123,7 +1123,7 @@ impl InfinityTerminal {
                 if let Some(backend) = tab.backend.as_ref() {
                     let text = backend.selectable_content();
                     if !text.is_empty() {
-                        ctx.copy_text(text);
+                        write_clipboard(&text);
                     }
                 }
             }
@@ -1132,7 +1132,7 @@ impl InfinityTerminal {
             if let Some(text) = read_clipboard() {
                 if let Some(tab) = self.tabs.get_mut(self.active) {
                     if let Some(backend) = tab.backend.as_mut() {
-                        backend.process_command(BackendCommand::Write(text.into_bytes()));
+                        backend.process_command(BackendCommand::Write(bracketed_paste(&text)));
                     }
                 }
             }
@@ -1238,9 +1238,50 @@ fn pread_clipboard_command(cmd: &str, args: &[&str]) -> Option<String> {
 }
 
 fn read_clipboard() -> Option<String> {
-    pread_clipboard_command("wl-paste", &["--no-newline"])
-        .or_else(|| pread_clipboard_command("xclip", &["-selection", "clipboard", "-o"]))
+    // timeout: a hung selection owner must not freeze the UI.
+    pread_clipboard_command("timeout", &["2", "wl-paste", "--no-newline"])
+        .or_else(|| {
+            pread_clipboard_command(
+                "timeout",
+                &["2", "xclip", "-selection", "clipboard", "-o"],
+            )
+        })
         .filter(|text| !text.is_empty())
+}
+
+fn write_clipboard(text: &str) {
+    // wl-copy forks and persists after the terminal closes; also set
+    // primary so middle-click paste works in GTK/Qt/X11 apps. XWayland
+    // bridges Wayland->X11, so no competing xclip owner.
+    for primary in [false, true] {
+        let mut c = Command::new("wl-copy");
+        c.arg("--type").arg("text/plain;charset=utf-8");
+        if primary {
+            c.arg("--primary");
+        }
+        if let Ok(mut child) = c
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            if let Some(mut stdin) = child.stdin.take() {
+                use std::io::Write;
+                let _ = stdin.write_all(text.as_bytes());
+            }
+            let _ = child.wait();
+        }
+    }
+}
+
+/// Wrap pasted text in bracketed-paste markers so multiline paste is
+/// inserted, never executed line-by-line. Embedded end-marker stripped.
+fn bracketed_paste(text: &str) -> Vec<u8> {
+    let clean = text.replace("\x1b[201~", "");
+    let mut bytes = b"\x1b[200~".to_vec();
+    bytes.extend_from_slice(clean.as_bytes());
+    bytes.extend_from_slice(b"\x1b[201~");
+    bytes
 }
 
 fn terminal_theme(fg: &str, bg: &str) -> TerminalTheme {
