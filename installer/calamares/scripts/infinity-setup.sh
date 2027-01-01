@@ -26,6 +26,12 @@ fi
 chroot "${ROOT}" groupadd -f plugdev || echo "Warning: failed to ensure group plugdev exists" >&2
 chroot "${ROOT}" groupadd -f netdev || echo "Warning: failed to ensure group netdev exists" >&2
 
+# No service may daemonise inside the target during install: a chroot
+# daemon holds ${ROOT} busy and Finish cannot unmount. infinity-final
+# (and infinity-umount) remove this before the installed system boots.
+printf '#!/bin/sh\nexit 101\n' > "${ROOT}/usr/sbin/policy-rc.d"
+chmod 0755 "${ROOT}/usr/sbin/policy-rc.d"
+
 # Prepare skeleton configuration directory
 mkdir -p "${ROOT}/etc/skel/.config"
 
@@ -61,7 +67,14 @@ mkdir -p "${ROOT}/etc/skel/Desktop" \
          "${ROOT}/etc/skel/Pictures" \
          "${ROOT}/etc/skel/Public" \
          "${ROOT}/etc/skel/Templates" \
-         "${ROOT}/etc/skel/Videos"
+         "${ROOT}/etc/skel/Videos" \
+         "${ROOT}/etc/skel/.cache" \
+         "${ROOT}/etc/skel/.local/share"
+chmod 0700 "${ROOT}/etc/skel/.cache"
+# Sockets/pid/lock files copied from the live .config are stale in the
+# installed home and can make apps think another instance owns the cache.
+find "${ROOT}/etc/skel/.config" \( -type s -o -name '*.pid' -o -name '*.lock' \) \
+    -delete 2>/dev/null || true
 
 # Set ownership of skel to root
 chown -R root:root "${ROOT}/etc/skel" || true
