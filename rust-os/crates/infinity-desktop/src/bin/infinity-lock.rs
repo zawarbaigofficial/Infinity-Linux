@@ -2164,9 +2164,23 @@ impl Dispatch<ExtSessionLockSurfaceV1, ()> for State {
 // ---------------------------------------------------------------------------
 
 fn resolve_wallpaper(prefs: &DesktopPrefs, home: &str) -> Option<String> {
+    // Live/slideshow/colour have no still of their own: use the poster frame
+    // Settings extracted (never decode video on the lock screen).
+    if prefs.wallpaper.starts_with("live:")
+        || prefs.wallpaper.starts_with("slideshow:")
+        || prefs.wallpaper.starts_with("color:")
+    {
+        return (!prefs.wallpaper_poster.is_empty()
+            && std::path::Path::new(&prefs.wallpaper_poster).is_file())
+        .then(|| prefs.wallpaper_poster.clone());
+    }
     if let Some(path) = prefs.wallpaper.strip_prefix("image:") {
-        if !path.is_empty() && std::path::Path::new(path).is_file() {
-            return Some(path.to_string());
+        let expanded = match path.strip_prefix("~/") {
+            Some(rest) => format!("{home}/{rest}"),
+            None => path.to_string(),
+        };
+        if !expanded.is_empty() && std::path::Path::new(&expanded).is_file() {
+            return Some(expanded);
         }
         return None;
     }
