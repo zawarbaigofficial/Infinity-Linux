@@ -211,7 +211,15 @@ impl InfinityTerminal {
     pub fn add_tab(&mut self, ctx: &egui::Context) {
         let id = self.next_id;
         self.next_id += 1;
-        let shell = default_shell();
+        // Terminal=true desktop apps: first tab runs their argv directly
+        // (no shell string). Consumed once so "+" opens a normal shell.
+        let argv = terminal_argv();
+        let (shell, shell_args) = if argv.is_empty() {
+            (default_shell(), Vec::new())
+        } else {
+            std::env::remove_var("INFINITY_TERMINAL_ARGV");
+            (argv[0].clone(), argv[1..].to_vec())
+        };
         let working_directory = terminal_cwd();
         let title = if self.tabs.is_empty() {
             "Infinity Terminal".to_string()
@@ -224,6 +232,7 @@ impl InfinityTerminal {
             self.tx.clone(),
             BackendSettings {
                 shell: shell.clone(),
+                shell_args,
                 working_directory,
             },
         ) {
@@ -936,7 +945,40 @@ impl InfinityTerminal {
                                         .set_theme(terminal_theme(&self_fg, &self_bg))
                                         .set_font(font)
                                         .set_size(inner_rect.size());
-                                    child.add(view);
+                                    let response = child.add(view);
+                                    let mut cm_copy = false;
+                                    let mut cm_paste = false;
+                                    let mut cm_new_tab = false;
+                                    response.context_menu(|ui| {
+                                        if ui
+                                            .add(egui::Button::new("Copy").shortcut_text("Ctrl+Shift+C"))
+                                            .clicked()
+                                        {
+                                            cm_copy = true;
+                                            ui.close_menu();
+                                        }
+                                        if ui
+                                            .add(egui::Button::new("Paste").shortcut_text("Ctrl+Shift+V"))
+                                            .clicked()
+                                        {
+                                            cm_paste = true;
+                                            ui.close_menu();
+                                        }
+                                        ui.separator();
+                                        if ui.button("New Tab").clicked() {
+                                            cm_new_tab = true;
+                                            ui.close_menu();
+                                        }
+                                    });
+                                    if cm_copy {
+                                        copied = true;
+                                    }
+                                    if cm_paste {
+                                        pasted = true;
+                                    }
+                                    if cm_new_tab {
+                                        new_tab = true;
+                                    }
                                 }
                             }
                         } else {
@@ -1152,6 +1194,18 @@ fn terminal_cwd() -> Option<std::path::PathBuf> {
     } else {
         None
     }
+}
+
+fn terminal_argv() -> Vec<String> {
+    std::env::var("INFINITY_TERMINAL_ARGV")
+        .ok()
+        .map(|v| {
+            v.split('\u{1f}')
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn default_shell() -> String {
