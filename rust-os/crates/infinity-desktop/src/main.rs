@@ -20,8 +20,12 @@ use infinity_desktop::icons::{self, IconKind, IconSet};
 use infinity_desktop::system::{self, DesktopPrefs};
 use infinity_desktop::theme;
 use infinity_desktop::log as app_log;
+use infinity_desktop::windows::WindowList;
 
 use std::fs;
+use std::io::Read;
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{sync_channel, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
@@ -343,6 +347,159 @@ fn snap_to_pixel(v: f32, ppp: f32) -> f32 {
     (v * ppp).round() / ppp
 }
 
+/// Live (video / animated image) wallpaper: ffmpeg decodes at most
+/// 1280-wide RGBA frames, `-re` paces it, one frame in flight, SIGSTOP
+/// pause costs zero CPU. EOF/error marks it dead; the caller falls back
+/// to the poster frame instead of respawning in a loop.
+struct LiveWallpaper {
+    child: Child,
+    rx: Receiver<Vec<u8>>,
+    tex: Option<egui::TextureHandle>,
+    path: String,
+    w: u32,
+    h: u32,
+    paused: bool,
+    dead: bool,
+}
+
+impl LiveWallpaper {
+    fn spawn(path: &str, screen_w: u32, screen_h: u32, fps: u32) -> Option<Self> {
+        let tw = screen_w.min(1280) & !1;
+        let th = ((screen_h as u64 * tw as u64 / screen_w.max(1) as u64) as u32).max(2) & !1;
+        if tw < 2 {
+            return None;
+        }
+        // Scale-to-cover then crop: never crop larger than the scaled frame.
+        let vf = format!(
+            "fps={fps},scale={tw}:{th}:force_original_aspect_ratio=increase,crop={tw}:{th},setsar=1"
+        );
+        let mut child = Command::new("/usr/bin/ffmpeg")
+            .args([
+                "-nostdin", "-loglevel", "quiet", "-stream_loop", "-1", "-re", "-i", path,
+                "-an", "-vf", &vf, "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1",
+            ])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
+        let mut out = child.stdout.take()?;
+        let (tx, rx) = sync_channel::<Vec<u8>>(1);
+        std::thread::spawn(move || {
+            let mut buf = vec![0u8; (tw * th * 4) as usize];
+            while out.read_exact(&mut buf).is_ok() {
+                // Drop stale frames instead of queueing latency/memory.
+                let _ = tx.try_send(buf.clone());
+            }
+        });
+        Some(Self {
+            child,
+            rx,
+            tex: None,
+            path: path.to_string(),
+            w: tw,
+            h: th,
+            paused: false,
+            dead: false,
+        })
+    }
+
+    fn set_paused(&mut self, pause: bool) {
+        if self.paused != pause && !self.dead {
+            self.paused = pause;
+            unsafe {
+                libc::kill(
+                    self.child.id() as i32,
+                    if pause { libc::SIGSTOP } else { libc::SIGCONT },
+                );
+            }
+        }
+    }
+
+    /// Drain to the newest frame; true when a texture is ready to paint.
+    fn poll(&mut self, ctx: &egui::Context) -> bool {
+        if !self.paused {
+            loop {
+                match self.rx.try_recv() {
+                    Ok(frame) => {
+                        let img = egui::ColorImage::from_rgba_unmultiplied(
+                            [self.w as usize, self.h as usize],
+                            &frame,
+                        );
+                        match &mut self.tex {
+                            Some(tex) => tex.set(img, egui::TextureOptions::LINEAR),
+                            None => {
+                                self.tex = Some(ctx.load_texture(
+                                    "live-wallpaper",
+                                    img,
+                                    egui::TextureOptions::LINEAR,
+                                ))
+                            }
+                        }
+                    }
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => {
+                        self.dead = true;
+                        break;
+                    }
+                }
+            }
+        }
+        self.tex.is_some()
+    }
+}
+
+impl Drop for LiveWallpaper {
+    fn drop(&mut self) {
+        // Un-stop first so the kill lands; reap so no zombie ffmpeg remains.
+        unsafe {
+            libc::kill(self.child.id() as i32, libc::SIGCONT);
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn uv_full() -> Rect {
+    Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0))
+}
+
+fn expand_home(path: &str) -> String {
+    match path.strip_prefix("~/") {
+        Some(rest) => format!("{}/{rest}", system::home_dir()),
+        None => path.to_string(),
+    }
+}
+
+/// Deterministic slideshow rotation from the wall-clock period: no state
+/// to persist or desync. Sorted picture files only.
+fn slideshow_current(dir: &str, mins: u32) -> Option<String> {
+    let mut files: Vec<String> = fs::read_dir(expand_home(dir))
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_file()
+                && p.extension()
+                    .and_then(|e| e.to_str())
+                    .map(|e| {
+                        ["jpg", "jpeg", "png", "webp", "gif", "bmp"]
+                            .contains(&e.to_ascii_lowercase().as_str())
+                    })
+                    .unwrap_or(false)
+        })
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    files.sort();
+    if files.is_empty() {
+        return None;
+    }
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    Some(files[((secs / (mins.max(1) as u64 * 60)) % files.len() as u64) as usize].clone())
+}
+
 struct DesktopApp {
     prefs: DesktopPrefs,
     selected: Option<String>,
@@ -359,6 +516,11 @@ struct DesktopApp {
     desktop_files: Vec<std::path::PathBuf>,
     selected_file: Option<std::path::PathBuf>,
     icons: IconSet,
+    live: Option<LiveWallpaper>,
+    live_failed_for: String,
+    windows: Option<WindowList>,
+    batt_paused: bool,
+    batt_checked: Instant,
 }
 
 impl DesktopApp {
@@ -385,6 +547,11 @@ impl DesktopApp {
             desktop_files: scan_desktop_files(),
             selected_file: None,
             icons: IconSet::new(),
+            live: None,
+            live_failed_for: String::new(),
+            windows: WindowList::start(),
+            batt_paused: false,
+            batt_checked: Instant::now(),
         }
     }
 
@@ -652,6 +819,83 @@ impl DesktopApp {
     }
 
 
+    fn paint_dim(&self, painter: &egui::Painter, rect: Rect) {
+        if self.prefs.wallpaper_dim > 0 {
+            painter.rect_filled(
+                rect,
+                Rounding::ZERO,
+                Color32::from_black_alpha((self.prefs.wallpaper_dim * 255 / 100) as u8),
+            );
+        }
+    }
+
+    /// Paint a still honouring wallpaper_fit. False = undecodable.
+    fn paint_image(
+        &mut self,
+        ctx: &egui::Context,
+        painter: &egui::Painter,
+        rect: Rect,
+        path: &str,
+    ) -> bool {
+        let ppp = ctx.pixels_per_point();
+        let w_px = (rect.width() * ppp).round().max(1.0) as u32;
+        let h_px = (rect.height() * ppp).round().max(1.0) as u32;
+        let fit = self.prefs.wallpaper_fit.clone();
+        let Some((tex, tw, th)) = self.icons.wallpaper(ctx, path, w_px, h_px, &fit) else {
+            return false;
+        };
+        painter.rect_filled(rect, Rounding::ZERO, Color32::from_rgb(0x0B, 0x0E, 0x15));
+        let img = Vec2::new(tw as f32 / ppp, th as f32 / ppp);
+        match fit.as_str() {
+            "tile" => {
+                let mut y = rect.top();
+                while y < rect.bottom() {
+                    let mut x = rect.left();
+                    while x < rect.right() {
+                        painter.image(
+                            tex.id(),
+                            Rect::from_min_size(Pos2::new(x, y), img),
+                            uv_full(),
+                            Color32::WHITE,
+                        );
+                        x += img.x.max(1.0);
+                    }
+                    y += img.y.max(1.0);
+                }
+            }
+            "center" | "fit" => {
+                let r = Rect::from_center_size(rect.center(), img.min(rect.size()));
+                painter.image(tex.id(), r, uv_full(), Color32::WHITE);
+            }
+            _ => painter.image(tex.id(), rect, uv_full(), Color32::WHITE),
+        }
+        true
+    }
+
+    fn live_should_pause(&mut self) -> bool {
+        if self.prefs.wallpaper_pause_battery
+            && self.batt_checked.elapsed() > Duration::from_secs(5)
+        {
+            self.batt_checked = Instant::now();
+            self.batt_paused = system::battery_info()
+                .map(|b| b.status.eq_ignore_ascii_case("Discharging"))
+                .unwrap_or(false);
+        }
+        if self.prefs.wallpaper_pause_battery && self.batt_paused {
+            return true;
+        }
+        if self.prefs.wallpaper_pause_fullscreen {
+            if let Some(wl) = &self.windows {
+                if let Ok(list) = wl.list.lock() {
+                    return list
+                        .iter()
+                        .any(|w| w.fullscreen && w.activated && w.app_id != "infinity-desktop");
+                }
+            }
+        }
+        false
+    }
+
     fn paint_wallpaper(&mut self, ctx: &egui::Context, painter: &egui::Painter, rect: Rect) {
         fn bloom(painter: &egui::Painter, center: Pos2, radius: f32, color: Color32, layers: u32) {
             for i in 0..layers {
@@ -670,8 +914,79 @@ impl DesktopApp {
         let ppp = ctx.pixels_per_point();
         let w_px = (rect.width() * ppp).round().max(1.0) as u32;
         let h_px = (rect.height() * ppp).round().max(1.0) as u32;
+        let wp = self.prefs.wallpaper.clone();
+        // Solid colour wallpaper.
+        if let Some(hex) = wp.strip_prefix("color:#") {
+            if let Ok(rgb) = u32::from_str_radix(hex, 16) {
+                painter.rect_filled(
+                    rect,
+                    Rounding::ZERO,
+                    Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8),
+                );
+                self.paint_dim(painter, rect);
+                return;
+            }
+        }
+        // Live video / animated image wallpaper.
+        if let Some(path) = wp.strip_prefix("live:") {
+            let path = path.to_string();
+            let stale = self
+                .live
+                .as_ref()
+                .map(|l| l.path != path || l.dead)
+                .unwrap_or(false);
+            if stale {
+                self.live = None; // Drop kills ffmpeg
+            }
+            if self.live.is_none() && self.live_failed_for != path {
+                self.live =
+                    LiveWallpaper::spawn(&path, w_px, h_px, self.prefs.wallpaper_live_fps);
+                if self.live.is_none() {
+                    self.live_failed_for = path.clone();
+                }
+            }
+            let pause = self.live_should_pause();
+            let mut painted = false;
+            let mut dead = false;
+            if let Some(live) = &mut self.live {
+                live.set_paused(pause);
+                if live.poll(ctx) {
+                    if let Some(tex) = &live.tex {
+                        painter.image(tex.id(), rect, uv_full(), Color32::WHITE);
+                        painted = true;
+                    }
+                }
+                dead = live.dead;
+            }
+            if dead {
+                self.live_failed_for = path.clone();
+            }
+            if painted {
+                self.paint_dim(painter, rect);
+                return;
+            }
+            // Fallback still: poster frame, then the gradient below.
+            if !self.prefs.wallpaper_poster.is_empty() {
+                let poster = self.prefs.wallpaper_poster.clone();
+                if self.paint_image(ctx, painter, rect, &poster) {
+                    self.paint_dim(painter, rect);
+                    return;
+                }
+            }
+        } else if self.live.is_some() {
+            self.live = None; // switched away from live: stop ffmpeg now
+        }
+        // Slideshow folder.
+        if let Some(dir) = wp.strip_prefix("slideshow:") {
+            if let Some(path) = slideshow_current(dir, self.prefs.wallpaper_slideshow_mins) {
+                if self.paint_image(ctx, painter, rect, &path) {
+                    self.paint_dim(painter, rect);
+                    return;
+                }
+            }
+        }
         let image_path = match self.prefs.wallpaper.strip_prefix("image:") {
-            Some(path) => Some(path.to_string()),
+            Some(path) => Some(expand_home(path)),
             None => {
                 let preset = self.prefs.wallpaper.as_str();
                 let user_file = format!(
@@ -686,13 +1001,8 @@ impl DesktopApp {
             }
         };
         if let Some(path) = image_path {
-            if let Some(tex) = self.icons.wallpaper(ctx, &path, w_px, h_px) {
-                painter.image(
-                    tex.id(),
-                    rect,
-                    Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0)),
-                    Color32::WHITE,
-                );
+            if self.paint_image(ctx, painter, rect, &path) {
+                self.paint_dim(painter, rect);
                 return;
             }
         }
@@ -1368,7 +1678,12 @@ impl eframe::App for DesktopApp {
             }
         }
 
-        ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        match &self.live {
+            Some(l) if !l.paused && !l.dead => ctx.request_repaint_after(
+                Duration::from_millis((1000 / self.prefs.wallpaper_live_fps.max(1)) as u64),
+            ),
+            _ => ctx.request_repaint_after(Duration::from_secs(1)),
+        }
 
         let screen = ctx.screen_rect();
 
