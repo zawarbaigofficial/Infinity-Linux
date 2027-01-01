@@ -632,18 +632,12 @@ impl TaskbarApp {
 
         let bar_rect = if self.prefs.smooth() {
             let pill = Rect::from_min_max(
-                Pos2::new(bar.left() + 12.0, bar.top() + 6.0),
-                Pos2::new(bar.right() - 12.0, bar.bottom() - 6.0),
+                Pos2::new(bar.left() + 16.0, bar.top() + 6.0),
+                Pos2::new(bar.right() - 16.0, bar.bottom() - 6.0),
             );
             let radius = pill.height() * 0.5;
-            // Soft shadow kept inside the taskbar strip: larger offsets
-            // clipped at the window bottom into a black band under the pill.
-            let s1 = Rect::from_min_max(pill.min + Vec2::new(-2.0, 1.0), pill.max + Vec2::new(2.0, 1.0));
-            let s2 = Rect::from_min_max(pill.min + Vec2::new(-1.0, 2.0), pill.max + Vec2::new(1.0, 2.0));
-            let s3 = Rect::from_min_max(pill.min + Vec2::new(0.0, 3.0), pill.max + Vec2::new(0.0, 3.0));
-            p.rect_filled(s1, Rounding::same(22.0), Color32::from_black_alpha(20));
-            p.rect_filled(s2, Rounding::same(22.0), Color32::from_black_alpha(12));
-            p.rect_filled(s3, Rounding::same(22.0), Color32::from_black_alpha(6));
+            // No shadow rects: offsets beyond the pill painted black bands
+            // over the wallpaper at the pill sides/bottom (hardware shots).
             p.rect_filled(pill, Rounding::same(radius), palette.panel_acrylic);
             let hi_color = if palette.light { Color32::from_white_alpha(40) } else { Color32::from_white_alpha(18) };
             p.line_segment(
@@ -798,7 +792,13 @@ impl TaskbarApp {
             let kind = entry
                 .builtin
                 .map(|id| app_entry(id).icon)
-                .unwrap_or(IconKind::Generic);
+                .unwrap_or_else(|| match entry.desktop.as_ref().map(|d| d.icon.as_str()) {
+                    Some("infinity-clipboard") => IconKind::Clipboard,
+                    Some("infinity-passwords") => IconKind::Passwords,
+                    Some("infinity-installer") => IconKind::Installer,
+                    Some("infinity-screenshot") => IconKind::Screenshot,
+                    _ => IconKind::Generic,
+                });
             paint_icon(ui, tile, tex.as_ref(), kind);
             // Active window: wide accent pill. Running only: short accent pill.
             if active {
@@ -1370,7 +1370,14 @@ impl eframe::App for StartApp {
                                                 start_px,
                                             )
                                         });
-                                    paint_icon(ui, icon_rect, tex.as_ref(), IconKind::Generic);
+                                    let kind = match app.icon.as_str() {
+                                        "infinity-clipboard" => IconKind::Clipboard,
+                                        "infinity-passwords" => IconKind::Passwords,
+                                        "infinity-installer" => IconKind::Installer,
+                                        "infinity-screenshot" => IconKind::Screenshot,
+                                        _ => IconKind::Generic,
+                                    };
+                                    paint_icon(ui, icon_rect, tex.as_ref(), kind);
                                     let shown: String = if app.name.chars().count() > 16 {
                                         let mut t: String =
                                             app.name.chars().take(15).collect();
@@ -1879,6 +1886,7 @@ impl eframe::App for QuickApp {
         }
         if let Some(smooth) = toggle_smooth {
             system::set_setting("taskbar_style", if smooth { "smooth" } else { "classic" });
+            system::set_setting("taskbar_style_migrated", "1");
             self.prefs = system::load_prefs();
         }
         if open_settings {
@@ -2856,9 +2864,11 @@ impl eframe::App for TaskbarMenuApp {
                 }
                 "classic" => {
                     system::set_setting("taskbar_style", "classic");
+                    system::set_setting("taskbar_style_migrated", "1");
                 }
                 "smooth" => {
                     system::set_setting("taskbar_style", "smooth");
+                    system::set_setting("taskbar_style_migrated", "1");
                 }
                 "desktop" => {
                     if let Some(list) = &self.list {
