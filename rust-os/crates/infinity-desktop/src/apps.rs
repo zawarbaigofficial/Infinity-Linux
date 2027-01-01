@@ -5,7 +5,6 @@
 //! (`infinity-panel`).
 #![allow(float_literal_f32_fallback)]
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -175,15 +174,99 @@ pub fn app_entry(id: AppId) -> &'static AppEntry {
     APPS.iter().find(|app| app.id == id).unwrap_or(&APPS[0])
 }
 
+fn apply_launch_env(cmd: &mut Command) {
+    let home = system::home_dir();
+    let runtime = runtime_dir();
+    if std::env::var_os("WAYLAND_DISPLAY").is_none() {
+        if let Ok(rd) = fs::read_dir(&runtime) {
+            for e in rd.flatten() {
+                let n = e.file_name().to_string_lossy().into_owned();
+                if n.starts_with("wayland-") && !n.ends_with(".lock") {
+                    cmd.env("WAYLAND_DISPLAY", n);
+                    break;
+                }
+            }
+        }
+    }
+    if std::env::var_os("DISPLAY").is_none() && Path::new("/tmp/.X11-unix/X0").exists() {
+        cmd.env("DISPLAY", ":0");
+    }
+    if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none() {
+        cmd.env(
+            "DBUS_SESSION_BUS_ADDRESS",
+            format!("unix:path={runtime}/bus"),
+        );
+    }
+    let path = std::env::var("PATH").unwrap_or_else(|_| "/usr/local/bin:/usr/bin:/bin".into());
+    cmd.env(
+        "PATH",
+        format!(
+            "{home}/.local/bin:/var/lib/flatpak/exports/bin:{home}/.local/share/flatpak/exports/bin:{path}"
+        ),
+    );
+    let data = std::env::var("XDG_DATA_DIRS").unwrap_or_else(|_| "/usr/local/share:/usr/share".into());
+    cmd.env(
+        "XDG_DATA_DIRS",
+        format!("{data}:/var/lib/flatpak/exports/share:{home}/.local/share/flatpak/exports/share"),
+    );
+    cmd.env("GDK_BACKEND", "wayland,x11");
+    cmd.env("QT_QPA_PLATFORM", "wayland;xcb");
+    cmd.env("XDG_CURRENT_DESKTOP", "Infinity:labwc");
+}
+
 fn spawn_detached(cmd: &mut Command, label: &str) -> bool {
+    spawn_detached_in(cmd, label, None)
+}
+
+fn spawn_detached_in(cmd: &mut Command, label: &str, workdir: Option<&str>) -> bool {
+    apply_launch_env(cmd);
+    let home = system::home_dir();
+    let cwd = workdir.filter(|d| Path::new(d).is_dir()).unwrap_or(&home);
+    let log_dir = format!("{home}/.cache/infinity");
+    let _ = fs::create_dir_all(&log_dir);
+    let log_path = format!("{log_dir}/launch.log");
+    let stderr = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log_path)
+        .map(Stdio::from)
+        .unwrap_or_else(|_| Stdio::null());
     match cmd
+        .current_dir(cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(stderr)
         .spawn()
     {
-        Ok(_) => {
+        Ok(mut child) => {
             crate::log(&format!("launched {label}"));
+            let label = label.to_string();
+            std::thread::spawn(move || {
+                for _ in 0..16 {
+                    // ~800 ms early-exit watch: an app that dies instantly
+                    // must not look like a successful launch.
+                    match child.try_wait() {
+                        Ok(Some(status)) if !status.success() => {
+                            crate::log(&format!("launch failed for {label}: exited {status}"));
+                            let _ = Command::new("infinity-panel")
+                                .args([
+                                    "--toast",
+                                    &format!(
+                                        "Could not open {label} — see ~/.cache/infinity/launch.log"
+                                    ),
+                                ])
+                                .stdin(Stdio::null())
+                                .stdout(Stdio::null())
+                                .stderr(Stdio::null())
+                                .spawn();
+                            return;
+                        }
+                        Ok(Some(_)) => return, // clean quick exit (single-instance handoff)
+                        Ok(None) => std::thread::sleep(std::time::Duration::from_millis(50)),
+                        Err(_) => return,
+                    }
+                }
+            });
             true
         }
         Err(err) => {
@@ -209,8 +292,7 @@ pub fn launch_terminal_in(dir: &str) -> bool {
     };
     let mut c = Command::new("infinity-terminal");
     c.env("INFINITY_TERMINAL_CWD", &target);
-    c.current_dir(&target);
-    spawn_detached(&mut c, "Infinity Terminal")
+    spawn_detached_in(&mut c, "Infinity Terminal", Some(&target))
 }
 
 /// Open a path with the appropriate application (file manager, desktop file, or xdg-open).
@@ -383,32 +465,40 @@ pub struct DesktopApp {
     pub exec: Vec<String>,
     pub terminal: bool,
     pub startup_wm_class: String,
+    /// Full path of the `.desktop` file (for `gio launch` / `%k`).
+    pub source_path: String,
+    /// `Path=` working directory, or empty.
+    pub workdir: String,
+    pub dbus_activatable: bool,
 }
 
-/// Application directories scanned for `.desktop` files. User directories come
-/// after system directories, so a user override replaces the system entry.
+/// Application directories scanned for `.desktop` files, highest priority
+/// first; the scan inserts the first-seen id only (user override wins, and a
+/// user NoDisplay/Hidden entry still hides the system entry).
 fn desktop_dirs() -> Vec<String> {
     let home = system::home_dir();
-    let mut dirs: Vec<String> = Vec::new();
-    // XDG_DATA_DIRS (system, lowest priority first) then XDG_DATA_HOME.
+    let data_home = std::env::var("XDG_DATA_HOME")
+        .ok()
+        .filter(|d| d.starts_with('/'))
+        .unwrap_or_else(|| format!("{home}/.local/share"));
+    let mut dirs = vec![
+        format!("{data_home}/applications"),
+        format!("{home}/.local/share/flatpak/exports/share/applications"),
+    ];
     let data_dirs = std::env::var("XDG_DATA_DIRS")
         .unwrap_or_else(|_| "/usr/local/share:/usr/share".to_string());
     for base in data_dirs.split(':').filter(|d| d.starts_with('/')) {
         dirs.push(format!("{base}/applications"));
     }
     for d in [
-        "/usr/share/applications",
         "/usr/local/share/applications",
+        "/usr/share/applications",
         "/var/lib/flatpak/exports/share/applications",
     ] {
-        if !dirs.iter().any(|x| x == d) { dirs.push(d.to_string()); }
+        if !dirs.iter().any(|x| x == d) {
+            dirs.push(d.to_string());
+        }
     }
-    let data_home = std::env::var("XDG_DATA_HOME")
-        .ok()
-        .filter(|d| d.starts_with('/'))
-        .unwrap_or_else(|| format!("{home}/.local/share"));
-    dirs.push(format!("{data_home}/applications"));
-    dirs.push(format!("{home}/.local/share/flatpak/exports/share/applications"));
     dirs
 }
 
@@ -426,82 +516,84 @@ fn collect_desktop_files(dir: &std::path::Path, depth: usize, out: &mut Vec<std:
 }
 
 /// Split an `Exec=` line into argv the way the desktop entry spec does:
-/// single and double quotes group words, a backslash escapes the next char.
+/// only double quotes group words (`'` is literal, so `sh -c '...'` works);
+/// backslash escapes `"`, `` ` ``, `$`, `\` inside quotes and reserved
+/// characters outside them.
 fn split_exec(exec: &str) -> Vec<String> {
-    let mut tokens = Vec::new();
+    let mut out = Vec::new();
     let mut cur = String::new();
-    let mut in_token = false;
-    let mut quote: Option<char> = None;
-    let mut chars = exec.chars().peekable();
-    while let Some(c) = chars.next() {
-        match quote {
-            Some(q) => {
-                if c == q {
-                    quote = None;
-                } else if c == '\\' && q == '"' {
-                    if let Some(next) = chars.next() {
-                        cur.push(next);
-                    }
-                } else {
-                    cur.push(c);
-                }
+    let mut started = false;
+    let mut in_dq = false;
+    let mut it = exec.chars().peekable();
+    while let Some(c) = it.next() {
+        match c {
+            '"' => {
+                in_dq = !in_dq;
+                started = true;
             }
-            None => match c {
-                '"' | '\'' => {
-                    quote = Some(c);
-                    in_token = true;
-                }
-                '\\' => {
-                    if let Some(next) = chars.next() {
-                        cur.push(next);
-                        in_token = true;
-                    }
-                }
-                c if c.is_whitespace() => {
-                    if in_token {
-                        tokens.push(std::mem::take(&mut cur));
-                        in_token = false;
-                    }
-                }
-                _ => {
-                    cur.push(c);
-                    in_token = true;
-                }
+            '\\' if in_dq => match it.peek().copied() {
+                Some('"') | Some('`') | Some('$') | Some('\\') => cur.push(it.next().unwrap()),
+                _ => cur.push('\\'),
             },
-        }
-    }
-    if in_token {
-        tokens.push(cur);
-    }
-    tokens
-}
-
-/// Remove desktop field codes (`%u`, `%U`, `%f`, `%F`, `%i`, ...) from one
-/// argument. `%%` becomes a literal `%`. Empty results are dropped later.
-fn strip_field_codes(token: &str) -> String {
-    let mut out = String::new();
-    let mut chars = token.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c != '%' {
-            out.push(c);
-            continue;
-        }
-        match chars.next() {
-            Some('%') => out.push('%'),
-            Some('u' | 'U' | 'f' | 'F' | 'd' | 'D' | 'n' | 'N' | 'i' | 'c' | 'k' | 'v' | 'm') => {}
-            Some(other) => {
-                out.push('%');
-                out.push(other);
+            '\\' => match it.peek().copied() {
+                Some(n) if n.is_whitespace() || "\"'\\><~|&;$*?#()".contains(n) => {
+                    cur.push(it.next().unwrap())
+                }
+                _ => cur.push('\\'),
+            },
+            c if c.is_whitespace() && !in_dq => {
+                if started {
+                    out.push(std::mem::take(&mut cur));
+                    started = false;
+                }
             }
-            None => out.push('%'),
+            _ => {
+                cur.push(c);
+                started = true;
+            }
         }
+    }
+    if started {
+        out.push(cur);
     }
     out
 }
 
+/// Expand desktop field codes in one argv token: `%i`/`%c`/`%k` expand,
+/// file/url codes are dropped (no file is being opened), `%%` is literal.
+fn expand_field_code(tok: String, name: &str, icon: &str, source: &str) -> Vec<String> {
+    match tok.as_str() {
+        "%i" => {
+            if icon.is_empty() {
+                vec![]
+            } else {
+                vec!["--icon".into(), icon.into()]
+            }
+        }
+        "%c" => vec![name.to_string()],
+        "%k" => vec![source.to_string()],
+        "%f" | "%F" | "%u" | "%U" | "%d" | "%D" | "%n" | "%N" | "%v" | "%m" => vec![],
+        _ => {
+            let mut s = tok
+                .replace("%%", "\u{1}")
+                .replace("%c", name)
+                .replace("%k", source);
+            for c in ["%f", "%F", "%u", "%U", "%d", "%D", "%n", "%N", "%v", "%m", "%i"] {
+                s = s.replace(c, "");
+            }
+            let s = s.replace('\u{1}', "%");
+            if s.is_empty() {
+                vec![]
+            } else {
+                vec![s]
+            }
+        }
+    }
+}
+
 /// Parse a `.desktop` file. Returns None for non-app entries, hidden entries
 /// and entries with `NoDisplay=true` or `Hidden=true`.
-fn parse_desktop_file(id: &str, text: &str) -> Option<DesktopApp> {
+fn parse_desktop_file(id: &str, source_path: &str, text: &str) -> Option<DesktopApp> {
     let mut in_entry = false;
     let mut name = String::new();
     let mut comment = String::new();
@@ -514,6 +606,7 @@ fn parse_desktop_file(id: &str, text: &str) -> Option<DesktopApp> {
     let mut only_show_in: Vec<String> = Vec::new();
     let mut not_show_in: Vec<String> = Vec::new();
     let mut try_exec = String::new();
+    let mut workdir = String::new();
     let mut dbus_activatable = false;
     for raw in text.lines() {
         let line = raw.trim();
@@ -547,6 +640,7 @@ fn parse_desktop_file(id: &str, text: &str) -> Option<DesktopApp> {
             "OnlyShowIn" => only_show_in = value.split(';').filter(|s| !s.is_empty()).map(|s| s.to_string()).collect(),
             "NotShowIn" => not_show_in = value.split(';').filter(|s| !s.is_empty()).map(|s| s.to_string()).collect(),
             "TryExec" => try_exec = value.to_string(),
+            "Path" => workdir = value.to_string(),
             "DBusActivatable" => dbus_activatable = value.eq_ignore_ascii_case("true"),
             "NoDisplay" | "Hidden" => {
                 if value.eq_ignore_ascii_case("true") {
@@ -559,33 +653,32 @@ fn parse_desktop_file(id: &str, text: &str) -> Option<DesktopApp> {
     if !type_app || hidden || name.is_empty() {
         return None;
     }
-    // Respect OnlyShowIn/NotShowIn against the current desktop names.
-    let current: Vec<String> = std::env::var("XDG_CURRENT_DESKTOP")
-        .unwrap_or_else(|_| "Infinity:labwc".to_string())
-        .split(':').map(|s| s.to_string()).collect();
-    if !only_show_in.is_empty() && !only_show_in.iter().any(|d| current.contains(d)) {
+    // Respect OnlyShowIn/NotShowIn (case-insensitive; current desktop is
+    // Infinity/labwc regardless of env casing). Apps with OnlyShowIn=GNOME;
+    // or KDE; stay hidden: they are settings panels for other desktops.
+    let current = ["infinity", "labwc"];
+    let norm = |v: &Vec<String>| {
+        v.iter()
+            .map(|s| s.trim().to_lowercase())
+            .collect::<Vec<_>>()
+    };
+    let (only, not) = (norm(&only_show_in), norm(&not_show_in));
+    if !only.is_empty() && !only.iter().any(|d| current.contains(&d.as_str())) {
         return None;
     }
-    if not_show_in.iter().any(|d| current.contains(d)) {
+    if not.iter().any(|d| current.contains(&d.as_str())) {
         return None;
     }
     if !try_exec.is_empty() && command_in_path(&try_exec).is_none() {
         return None;
     }
-    if exec.is_empty() && !dbus_activatable {
-        return None;
-    }
-    let argv: Vec<String> = if exec.is_empty() {
-        // DBusActivatable with no Exec: launch via gio by desktop id.
-        vec!["gio".to_string(), "launch".to_string(), format!("{id}.desktop")]
-    } else {
-        split_exec(&exec)
-        .iter()
-        .map(|t| strip_field_codes(t))
-        .filter(|t| !t.is_empty())
-        .collect()
-    };
-    if argv.is_empty() {
+    // DBusActivatable with no Exec is valid: argv stays empty and launch
+    // activates via `gio launch <source_path>`.
+    let argv: Vec<String> = split_exec(&exec)
+        .into_iter()
+        .flat_map(|t| expand_field_code(t, &name, &icon, source_path))
+        .collect();
+    if argv.is_empty() && !dbus_activatable {
         return None;
     }
     Some(DesktopApp {
@@ -596,11 +689,31 @@ fn parse_desktop_file(id: &str, text: &str) -> Option<DesktopApp> {
         exec: argv,
         terminal,
         startup_wm_class,
+        source_path: source_path.to_string(),
+        workdir,
+        dbus_activatable,
     })
 }
 
-/// Executable base names that belong to the built-in Infinity OS apps. Desktop
-/// entries that launch these are not listed twice.
+/// Desktop ids / executable base names / display names that belong to the
+/// built-in Infinity OS apps. Scanned entries matching any of these are not
+/// listed twice in Start (Install Infinity OS, Screenshot, ...).
+const BUILTIN_IDS: &[&str] = &[
+    "brave-browser",
+    "infinity-file-manager",
+    "infinity-notepad",
+    "infinity-terminal",
+    "infinity-settings",
+    "infinity-task-manager",
+    "org.gnome.Software",
+    "gnome-software",
+    "infinity-installer",
+    "infinity-screenshot",
+    "calamares",
+    "calamares-launcher",
+    // Clipboard/Passwords stay listed once from Installed (they have glyph
+    // icons now); do not add them here unless they become builtin tiles.
+];
 const BUILTIN_BINARIES: &[&str] = &[
     "brave-browser",
     "brave",
@@ -610,13 +723,63 @@ const BUILTIN_BINARIES: &[&str] = &[
     "infinity-settings",
     "infinity-task-manager",
     "gnome-software",
+    "infinity-install-gui",
+    "infinity-install",
+    "infinity-screenshot",
+    "calamares",
+];
+const BUILTIN_NAMES: &[&str] = &[
+    "install infinity os",
+    "install system",
+    "screenshot",
+    "settings",
+    "brave browser",
+    "infinity notepad",
+    "infinity terminal",
+    "infinity files",
+    "infinity file manager",
+    "infinity task manager",
+    "software",
+    "recycle bin",
+    "this pc",
 ];
 
-/// Scan the system, user and Flatpak application directories for installed
+fn norm_name(n: &str) -> String {
+    n.to_lowercase()
+        .chars()
+        .filter(|c| c.is_alphanumeric() || c.is_whitespace())
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn exec_basename(app: &DesktopApp) -> String {
+    // Unwrap `env VAR=... prog` for dedup purposes.
+    let mut prog = String::new();
+    for t in &app.exec {
+        let base = t.rsplit('/').next().unwrap_or(t);
+        if base == "env" {
+            continue;
+        }
+        if prog.is_empty() && t.contains('=') && !t.starts_with('/') {
+            continue;
+        }
+        prog = base.to_string();
+        break;
+    }
+    prog
+}
+
+/// Scan the user, system and Flatpak application directories for installed
 /// apps. New APT and Flatpak installs show up on the next scan.
 pub fn scan_desktop_apps() -> Vec<DesktopApp> {
-    let mut found: BTreeMap<String, DesktopApp> = BTreeMap::new();
+    use std::collections::HashSet;
+    let mut seen_ids: HashSet<String> = HashSet::new();
+    let mut seen_keys: HashSet<String> = HashSet::new(); // norm-name + exec basename
+    let mut apps: Vec<DesktopApp> = Vec::new();
     for dir in desktop_dirs() {
+        // Highest priority first.
         let mut files: Vec<std::path::PathBuf> = Vec::new();
         collect_desktop_files(std::path::Path::new(&dir), 0, &mut files);
         files.sort();
@@ -625,40 +788,51 @@ pub fn scan_desktop_apps() -> Vec<DesktopApp> {
             // '/' replaced by '-' (spec), e.g. kde/org.kde.foo.desktop.
             let rel = path.strip_prefix(&dir).unwrap_or(&path);
             let id = rel.with_extension("").to_string_lossy().replace('/', "-");
-            if id.is_empty() { continue; }
+            if id.is_empty() || !seen_ids.insert(id.clone()) {
+                continue; // first (highest priority) wins; a user
+                          // NoDisplay/Hidden entry claims the id here and
+                          // thereby hides the system entry.
+            }
             let Ok(text) = fs::read_to_string(&path) else {
                 continue;
             };
-            let Some(app) = parse_desktop_file(&id, &text) else {
-                // A user override with NoDisplay/Hidden also hides the
-                // system entry with the same id.
-                found.remove(&id);
+            let Some(app) = parse_desktop_file(&id, &path.to_string_lossy(), &text) else {
                 continue;
             };
-            let exe = app
-                .exec
-                .first()
-                .map(|e| e.rsplit('/').next().unwrap_or(e).to_string())
-                .unwrap_or_default();
-            if BUILTIN_BINARIES.contains(&exe.as_str()) {
+            let exe = exec_basename(&app);
+            if BUILTIN_IDS.contains(&id.as_str())
+                || BUILTIN_BINARIES.contains(&exe.as_str())
+                || BUILTIN_NAMES.contains(&norm_name(&app.name).as_str())
+            {
                 continue;
             }
-            found.insert(id, app);
+            // Same app via apt + flatpak (same name, same program): keep the
+            // higher-priority one. A genuinely separate editor with its own
+            // binary stays listed once, which is correct.
+            if !seen_keys.insert(format!("{}|{}", norm_name(&app.name), exe)) {
+                continue;
+            }
+            apps.push(app);
         }
     }
-    let mut apps: Vec<DesktopApp> = found.into_values().collect();
     apps.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
     apps
 }
 
 fn command_in_path(name: &str) -> Option<String> {
+    use std::os::unix::fs::PermissionsExt;
+    let is_exec = |p: &Path| {
+        fs::metadata(p)
+            .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+            .unwrap_or(false)
+    };
     if name.contains('/') {
-        return Path::new(name).is_file().then(|| name.to_string());
+        return is_exec(Path::new(name)).then(|| name.to_string());
     }
     let path = std::env::var("PATH").unwrap_or_default();
     for dir in path.split(':').filter(|d| !d.is_empty()) {
         let full = format!("{dir}/{name}");
-        if Path::new(&full).is_file() {
+        if is_exec(Path::new(&full)) {
             return Some(full);
         }
     }
@@ -668,42 +842,51 @@ fn command_in_path(name: &str) -> Option<String> {
 /// Launch an installed application from its parsed `Exec=` argv. Never uses a
 /// shell: the argv array is passed straight to the process.
 pub fn launch_desktop_app(app: &DesktopApp) -> bool {
+    let workdir = if app.workdir.is_empty() {
+        None
+    } else {
+        Some(app.workdir.as_str())
+    };
+    if app.dbus_activatable {
+        // Spec: D-Bus activation; Exec is only a fallback for launchers
+        // without D-Bus. `gio launch` needs the file path, not the id.
+        let mut c = Command::new("gio");
+        c.args(["launch", &app.source_path]);
+        if spawn_detached_in(&mut c, &app.name, workdir) {
+            return true;
+        }
+        if app.exec.is_empty() {
+            return false; // fall through to Exec on gio failure
+        }
+    }
     let Some(program) = app.exec.first() else {
         return false;
     };
-    let mut c = if app.terminal {
-        // Apps that need a terminal (htop, nano, ...) open in a terminal
-        // emulator when one is installed. The command is still argv, not a
-        // shell string.
-        let term = ["foot", "xterm", "kgx", "gnome-terminal"]
-            .iter()
-            .find_map(|t| command_in_path(t).map(|p| (*t, p)));
-        match term {
-            Some((kind, path)) => {
+    if app.terminal {
+        // Infinity Terminal runs the argv as its first tab; foot/xterm are
+        // fallbacks. Never run bare without a tty (instant silent exit).
+        if command_in_path("infinity-terminal").is_some() {
+            let mut c = Command::new("infinity-terminal");
+            c.env("INFINITY_TERMINAL_ARGV", app.exec.join("\u{1f}"));
+            return spawn_detached_in(&mut c, &app.name, workdir);
+        }
+        for term in ["foot", "xterm", "kgx", "gnome-terminal"] {
+            if let Some(path) = command_in_path(term) {
                 let mut c = Command::new(path);
-                match kind {
-                    "foot" | "kgx" | "gnome-terminal" => {
-                        c.arg("--");
-                    }
-                    _ => {
-                        c.arg("-e");
-                    }
-                }
+                c.arg(if term == "xterm" { "-e" } else { "--" });
                 c.args(&app.exec);
-                c
-            }
-            None => {
-                let mut c = Command::new(program);
-                c.args(&app.exec[1..]);
-                c
+                return spawn_detached_in(&mut c, &app.name, workdir);
             }
         }
-    } else {
-        let mut c = Command::new(program);
-        c.args(&app.exec[1..]);
-        c
-    };
-    spawn_detached(&mut c, &app.name)
+        crate::log(&format!(
+            "launch failed for {}: Terminal=true but no terminal emulator",
+            app.name
+        ));
+        return false; // caller toasts
+    }
+    let mut c = Command::new(program);
+    c.args(&app.exec[1..]);
+    spawn_detached_in(&mut c, &app.name, workdir)
 }
 
 // ---------------------------------------------------------------------------
@@ -1089,6 +1272,48 @@ pub fn paint_icon(ui: &Ui, rect: Rect, tex: Option<&TextureHandle>, kind: IconKi
                         c + Vec2::new(seg[1].x * s, seg[1].y * s),
                     ],
                     Stroke::new(3.0 * s, green),
+                );
+            }
+        }
+        IconKind::Clipboard => {
+            p.rect_filled(rect, Rounding::same(radius), Color32::from_rgb(0x1E, 0x2A, 0x38));
+            p.rect_stroke(rect, Rounding::same(radius), Stroke::new(1.2, Color32::from_rgb(0x2E, 0x4A, 0x62)));
+            let board = Rect::from_center_size(
+                c + Vec2::new(0.0, 2.0 * s),
+                Vec2::new(rect.width() * 0.46, rect.height() * 0.58),
+            );
+            p.rect_filled(board, Rounding::same(3.0), Color32::from_rgb(0xE8, 0xEE, 0xF5));
+            let clip = Rect::from_center_size(
+                Pos2::new(c.x, board.top()),
+                Vec2::new(rect.width() * 0.24, rect.height() * 0.12),
+            );
+            p.rect_filled(clip, Rounding::same(2.0), theme::ACCENT_CYAN);
+            for i in 0..3 {
+                let y = board.top() + (10.0 + i as f32 * 6.0) * s;
+                p.line_segment(
+                    [
+                        Pos2::new(board.left() + 4.0 * s, y),
+                        Pos2::new(board.right() - 4.0 * s, y),
+                    ],
+                    Stroke::new(1.6, Color32::from_rgb(0x5A, 0x6B, 0x80)),
+                );
+            }
+        }
+        IconKind::Passwords => {
+            p.rect_filled(rect, Rounding::same(radius), Color32::from_rgb(0x2A, 0x22, 0x10));
+            p.rect_stroke(rect, Rounding::same(radius), Stroke::new(1.2, Color32::from_rgb(0x5C, 0x4A, 0x1E)));
+            let key_c = c + Vec2::new(-7.0 * s, -4.0 * s);
+            p.circle_stroke(key_c, rect.width() * 0.15, Stroke::new(3.0 * s, Color32::from_rgb(0xFB, 0xBF, 0x24)));
+            let stem_end = c + Vec2::new(11.0 * s, 10.0 * s);
+            p.line_segment(
+                [key_c + Vec2::new(4.0 * s, 4.0 * s), stem_end],
+                Stroke::new(3.0 * s, Color32::from_rgb(0xFB, 0xBF, 0x24)),
+            );
+            for t in [0.62_f32, 0.85] {
+                let base = key_c + (stem_end - key_c) * t;
+                p.line_segment(
+                    [base, base + Vec2::new(1.0 * s, 6.0 * s)],
+                    Stroke::new(2.6 * s, Color32::from_rgb(0xFB, 0xBF, 0x24)),
                 );
             }
         }
