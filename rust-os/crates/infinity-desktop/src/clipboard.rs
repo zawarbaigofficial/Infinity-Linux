@@ -399,9 +399,10 @@ pub fn should_skip(hash: u64) -> bool {
                     if exp > now {
                         if h == hash {
                             matched = true;
-                        } else {
-                            lines.push((h, exp));
                         }
+                        // Keep the matched line until expiry: consuming it
+                        // let a skipped secret be recorded on the next poll.
+                        lines.push((h, exp));
                     }
                 }
             }
@@ -466,6 +467,19 @@ fn run_wl_paste(args: &[&str]) -> Option<Vec<u8>> {
     }
 }
 
+/// Last recorded content hash (polling-fallback dedup; --watch fires only
+/// on change, in a fresh --capture-once process each time).
+fn is_new_capture(hash: u64) -> bool {
+    static LAST: Mutex<Option<u64>> = Mutex::new(None);
+    let mut g = LAST.lock().unwrap();
+    if *g == Some(hash) {
+        false
+    } else {
+        *g = Some(hash);
+        true
+    }
+}
+
 pub fn capture_once() -> bool {
     let types_out = match run_wl_paste(&["--list-types"]) {
         Some(o) => o,
@@ -523,7 +537,7 @@ pub fn capture_once() -> bool {
                     hash_data.extend_from_slice(f.as_bytes());
                 }
                 let hash = fnv1a(&hash_data);
-                if should_skip(hash) {
+                if should_skip(hash) || !is_new_capture(hash) {
                     return true;
                 }
 
@@ -558,7 +572,7 @@ pub fn capture_once() -> bool {
         if let Some(bytes) = run_wl_paste(&["--type", "image/png"]) {
             if bytes.len() <= 10 * 1024 * 1024 && !bytes.is_empty() {
                 let hash = fnv1a(&bytes);
-                if should_skip(hash) {
+                if should_skip(hash) || !is_new_capture(hash) {
                     return true;
                 }
 
@@ -611,7 +625,7 @@ pub fn capture_once() -> bool {
             }
 
             let hash = fnv1a(text.as_bytes());
-            if should_skip(hash) {
+            if should_skip(hash) || !is_new_capture(hash) {
                 return true;
             }
 
@@ -647,15 +661,31 @@ pub fn capture_once() -> bool {
 }
 
 pub fn daemon() {
+    // Event-driven: wl-paste --watch runs the command on every selection
+    // change (data-control protocol; labwc/wlroots provides it). The sh
+    // wrapper drains stdin (selection bytes we re-query by type) so a
+    // large selection cannot block wl-paste on a full pipe.
+    let exe = std::env::current_exe()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| "infinity-clipboard".to_string());
     loop {
-        let success = capture_once();
-        if success {
-            thread::sleep(Duration::from_millis(700));
-        } else {
-            // Check if wl-paste is available/working by running it
-            match Command::new("wl-paste").arg("--list-types").stdout(Stdio::null()).stderr(Stdio::null()).status() {
-                Ok(_) => thread::sleep(Duration::from_millis(700)),
-                Err(_) => thread::sleep(Duration::from_secs(5)),
+        let status = Command::new("wl-paste")
+            .args([
+                "--watch",
+                "sh",
+                "-c",
+                "cat >/dev/null 2>&1; exec \"$0\" --capture-once",
+                &exe,
+            ])
+            .status();
+        match status {
+            Ok(s) if s.success() => thread::sleep(Duration::from_secs(1)),
+            _ => {
+                // No data-control / wl-paste missing: poll, deduped by hash.
+                for _ in 0..30 {
+                    capture_once();
+                    thread::sleep(Duration::from_millis(700));
+                }
             }
         }
     }
@@ -676,7 +706,7 @@ pub fn copy_entry_to_clipboard(entry: &ClipEntry) -> io::Result<()> {
                 }
                 _ => {
                     let mut c = Command::new("wl-copy");
-                    c.arg("--type").arg("text/plain");
+                    c.arg("--type").arg("text/plain;charset=utf-8");
                     c
                 }
             };
@@ -696,6 +726,16 @@ pub fn copy_entry_to_clipboard(entry: &ClipEntry) -> io::Result<()> {
         let hash_data = uris.as_bytes();
         let hash = fnv1a(hash_data);
         mark_skip_hash(hash);
+        // Daemon hashes files as copy|cut + paths; mark that too, else the
+        // re-offer is re-recorded and bumped. NOTE: single wl-copy type, so
+        // cut semantics / x-special/gnome-copied-files cannot be re-offered;
+        // paste from history always copies.
+        let mut daemon_hash_data = Vec::new();
+        daemon_hash_data.extend_from_slice(if entry.cut { b"cut" } else { b"copy" });
+        for f in &entry.files {
+            daemon_hash_data.extend_from_slice(f.as_bytes());
+        }
+        mark_skip_hash(fnv1a(&daemon_hash_data));
 
         let mut child = Command::new("wl-copy")
             .arg("--type")
