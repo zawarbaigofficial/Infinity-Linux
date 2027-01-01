@@ -247,47 +247,34 @@ else
     log_msg "infinity-splash: warning: Esc polling unavailable (no stty/dd)"
 fi
 
-# --- 11-row x 47-col Infinity Art Definition ---
-ART_1="      .oOOOOOo.                 .oOOOOOo.      "
-ART_2="    .oO'     'Oo.             .oO'     'Oo.    "
-ART_3="   .O'         'O.           .O'         'O.   "
-ART_4="  .O             'O.       .O'             'O.  "
-ART_5="  o'               'o.   .o'               'o  "
-ART_6="  O                  'O.O'                  O  "
-ART_7="  o.               .o'   'o.               .o  "
-ART_8="  'O.            .O'       'O.            .O'  "
-ART_9="   'O.         .O'           'O.         .O'   "
-ART_10="    'Oo.     .oO'             'Oo.     .oO'    "
-ART_11="      'oOOOOOo'                 'oOOOOOo'      "
-
-# 48-point coordinate path tracing the lemniscate figure-eight
-PATH_COORDS="6,24 5,21 4,19 3,17 2,16 1,14 1,11 1,8 2,6 3,5 4,4 5,3 6,3 7,3 8,4 9,5 10,6 11,8 11,11 11,14 10,16 9,18 8,20 7,21 6,24 5,27 4,29 3,31 2,32 1,34 1,37 1,40 2,42 3,43 4,44 5,45 6,45 7,45 8,44 9,43 10,42 11,40 11,37 11,34 10,32 9,30 8,28 7,27"
-
-get_art_char() {
-    local r c line s i
-    r="$1"
-    c="$2"
-    eval "line=\"\$ART_$r\""
-    s="$line"
-    i=1
-    while [ "$i" -lt "$c" ]; do
-        s="${s#?}"
-        i=$((i + 1))
-    done
-    printf '%.1s' "$s"
-}
-
-# Pre-populate index-based lookup for coordinates and characters
-path_len=0
-for pt in $PATH_COORDS; do
-    path_len=$((path_len + 1))
-    r=${pt%,*}
-    c=${pt#*,}
-    ch=$(get_art_char "$r" "$c")
-    [ -z "$ch" ] && ch=" "
-    eval "P_$path_len=\"\$pt\""
-    eval "C_$path_len=\"\$ch\""
-done
+# --- 11-row x 47-col Infinity Solid Block Art Definition ---
+ART_1="      ████████                 ████████        "
+ART_2="    ███▀    ▀███             ███▀    ▀███      "
+ART_3="   ██▀        ▀██           ██▀        ▀██     "
+ART_4="  ██           ▀██         ██▀          ██     "
+ART_5="  ██             ▀██     ██▀            ██     "
+ART_6="  ▀██             ▀██   ██▀            ██▀     "
+ART_7="    ▀██             ▀████▀            ██▀      "
+ART_8="      ▀██            ████            ██▀       "
+ART_9="        ▀██        ██▀  ▀██        ██▀         "
+ART_10="          ▀██    ██▀      ▀██    ██▀           "
+ART_11="            ██████          ██████             "
+ART_C_1="   ██████       ██████   "
+ART_C_2=" ██▀    ▀██   ██▀    ▀██ "
+ART_C_3=" ██      ██   ██      ██ "
+ART_C_4=" ▀██    ██▀   ▀██    ██▀ "
+ART_C_5="   ██████       ██████   "
+ART_COLOR_1="38;5;39"
+ART_COLOR_2="38;5;33"
+ART_COLOR_3="38;5;27"
+ART_COLOR_4="38;5;63"
+ART_COLOR_5="38;5;99"
+ART_COLOR_6="38;5;135"
+ART_COLOR_7="38;5;99"
+ART_COLOR_8="38;5;63"
+ART_COLOR_9="38;5;27"
+ART_COLOR_10="38;5;33"
+ART_COLOR_11="38;5;39"
 
 # Progress Bar Frames (width 15)
 PROG_0="  o            "
@@ -321,16 +308,16 @@ if [ "$cols" -lt 50 ] || [ "$rows" -lt 23 ]; then
     COMPACT=1
 fi
 if [ "$COMPACT" -eq 1 ]; then
-    # Compact: title + ring + hint
-    top_row=$(( (rows - 10) / 2 ))
+    # Compact: art + title + ring + hint
+    top_row=$(( (rows - 13) / 2 ))
     [ "$top_row" -lt 1 ] && top_row=1
-    title_row=$((top_row + 1))
+    title_row=$((top_row + 7))
     title_col=$(( (cols - 21) / 2 + 1 ))
     [ "$title_col" -lt 1 ] && title_col=1
-    ring_row=$((top_row + 5))
+    ring_row=$((top_row + 10))
     ring_col=$((cols / 2 + 1))
     [ "$ring_col" -lt 1 ] && ring_col=1
-    hint_row=$((top_row + 9))
+    hint_row=$((top_row + 12))
     hint_col=$(( (cols - 31) / 2 + 1 ))
     [ "$hint_col" -lt 1 ] && hint_col=1
 else
@@ -361,12 +348,22 @@ paint_black_screen() {
 
 redraw_splash_elements() {
     out "${ESC}[0m${ESC}[40m${ESC}[?25l"
-    if [ "$COMPACT" -eq 0 ]; then
-        local r=1 rpos line
+    if [ "$COMPACT" -eq 1 ]; then
+        local r=1 rpos line color
+        while [ $r -le 5 ]; do
+            rpos=$((top_row + r - 1))
+            eval "line=\"\$ART_C_$r\""
+            eval "color=\"\$ART_COLOR_$((r * 2))\""
+            out "${ESC}[${rpos};$(((cols - 25) / 2 + 1))H${ESC}[0m${ESC}[40m${ESC}[${color:-1;36}m${line}"
+            r=$((r + 1))
+        done
+    else
+        local r=1 rpos line color
         while [ $r -le 11 ]; do
             rpos=$((top_row + r - 1))
             eval "line=\"\$ART_$r\""
-            out "${ESC}[${rpos};${left_col}H${ESC}[0m${ESC}[40m${ESC}[1;36m${line}"
+            eval "color=\"\$ART_COLOR_$r\""
+            out "${ESC}[${rpos};${left_col}H${ESC}[0m${ESC}[40m${ESC}[${color:-1;36}m${line}"
             r=$((r + 1))
         done
     fi
@@ -459,15 +456,15 @@ while true; do
                     fi
                     # Recompute layout
                     if [ "$COMPACT" -eq 1 ]; then
-                        top_row=$(( (rows - 10) / 2 ))
+                        top_row=$(( (rows - 13) / 2 ))
                         [ "$top_row" -lt 1 ] && top_row=1
-                        title_row=$((top_row + 1))
+                        title_row=$((top_row + 7))
                         title_col=$(( (cols - 21) / 2 + 1 ))
                         [ "$title_col" -lt 1 ] && title_col=1
-                        ring_row=$((top_row + 5))
+                        ring_row=$((top_row + 10))
                         ring_col=$((cols / 2 + 1))
                         [ "$ring_col" -lt 1 ] && ring_col=1
-                        hint_row=$((top_row + 9))
+                        hint_row=$((top_row + 12))
                         hint_col=$(( (cols - 31) / 2 + 1 ))
                         [ "$hint_col" -lt 1 ] && hint_col=1
                     else
@@ -577,7 +574,7 @@ while true; do
         # Draw head (bright)
         eval "x=\$RING_X_$ring_idx"
         eval "y=\$RING_Y_$ring_idx"
-        out "${ESC}[$((ring_row + y));$((ring_col + x))H${ESC}[0m${ESC}[40m${ESC}[1;97m@"
+        out "${ESC}[$((ring_row + y));$((ring_col + x))H${ESC}[0m${ESC}[40m${ESC}[1;97mo"
     else
         # Text view mode: refresh timer
         refresh_timer=$((refresh_timer + 1))
