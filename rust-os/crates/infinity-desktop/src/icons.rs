@@ -123,12 +123,20 @@ impl IconKind {
 fn icon_roots() -> Vec<String> {
     let home = crate::system::home_dir();
     vec![
-        format!("{home}/.local/share/icons"),
+        format!("{home}/.local/share/icons/hicolor"),
+        format!("{home}/.icons/hicolor"),
         format!("{home}/.local/share/flatpak/exports/share/icons"),
         "/var/lib/flatpak/exports/share/icons".to_string(),
         "/usr/local/share/icons/hicolor".to_string(),
     ]
     .into_iter()
+    .chain(
+        std::env::var("XDG_DATA_DIRS")
+            .unwrap_or_default()
+            .split(':')
+            .filter(|d| d.starts_with('/'))
+            .map(|d| format!("{d}/icons/hicolor")),
+    )
     .chain(ICON_ROOTS.iter().map(|s| s.to_string()))
     .collect()
 }
@@ -160,6 +168,25 @@ fn find_icon_file(name: &str) -> Option<Vec<u8>> {
                     if !bytes.is_empty() {
                         return Some(bytes);
                     }
+                }
+            }
+        }
+        // SVG-only apps (much of hicolor scalable/apps).
+        for sub in ["apps", "places", "devices", "categories", "mimetypes"] {
+            let path = format!("{root}/scalable/{sub}/{name}.svg");
+            if let Ok(bytes) = std::fs::read(&path) {
+                if !bytes.is_empty() {
+                    return Some(bytes);
+                }
+            }
+        }
+        for path in [
+            format!("{root}/{name}.svg"),
+            format!("{root}/hicolor/scalable/apps/{name}.svg"),
+        ] {
+            if let Ok(bytes) = std::fs::read(&path) {
+                if !bytes.is_empty() {
+                    return Some(bytes);
                 }
             }
         }
@@ -399,6 +426,7 @@ impl IconSet {
                 .unwrap_or(name);
             find_icon_file(name).or_else(|| find_icon_file(base))
         }?;
+        let bytes = rasterize_svg_if_needed(&bytes, px)?;
         self.make_texture(ctx, key, px, &bytes)
     }
 
@@ -452,43 +480,113 @@ impl IconSet {
         self.desktop_names.insert(lookup_key, names.clone());
         let mut bytes = None;
         for name in &names {
-            if let Some(found) = find_icon_file(name) {
+            let found = if name.starts_with('/') {
+                std::fs::read(name).ok().filter(|b| !b.is_empty())
+            } else {
+                find_icon_file(name)
+            };
+            if let Some(found) = found {
                 bytes = Some(found);
                 break;
             }
         }
-        let bytes = bytes?;
+        let bytes = rasterize_svg_if_needed(&bytes?, px)?;
         self.make_texture(ctx, key, px, &bytes)
     }
 
-    /// Load a wallpaper image and cover-crop it to the screen size in pixels.
-    /// The last wallpaper texture is cached so the wallpaper is decoded once.
+    /// Drop cached icon textures and desktop-name lookups (app set changed).
+    pub fn invalidate(&mut self) {
+        self.cache.clear();
+        self.desktop_names.clear();
+    }
+
+    /// Load a wallpaper image honouring the fit mode. Returns the texture
+    /// plus its pixel size (paint-rect math for fit/center/tile). The last
+    /// wallpaper texture is cached; mtime+len in the key means overwriting
+    /// the same path reloads instead of serving the stale texture.
     pub fn wallpaper(
         &mut self,
         ctx: &egui::Context,
         path: &str,
         w_px: u32,
         h_px: u32,
-    ) -> Option<TextureHandle> {
-        if !Path::new(path).is_file() {
+        fit: &str,
+    ) -> Option<(TextureHandle, u32, u32)> {
+        let meta = std::fs::metadata(path).ok()?;
+        if !meta.is_file() {
             return None;
         }
         let w = w_px.clamp(1, 4096);
         let h = h_px.clamp(1, 4096);
-        let key = format!("{path}:{w}x{h}");
-        if let Some((cached, _, _, tex)) = &self.wallpaper {
+        let mtime = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let key = format!("{path}:{}:{mtime}:{fit}:{w}x{h}", meta.len());
+        if let Some((cached, tw, th, tex)) = &self.wallpaper {
             if *cached == key {
-                return Some(tex.clone());
+                return Some((tex.clone(), *tw, *th));
             }
         }
         let bytes = std::fs::read(path).ok()?;
         let image = image::load_from_memory(&bytes).ok()?;
-        let scaled = image.resize_to_fill(w, h, image::imageops::FilterType::Lanczos3);
+        use image::GenericImageView;
+        // Triangle, not Lanczos3: invisible difference at wallpaper scale,
+        // several times faster on the UI thread.
+        let scaled = match fit {
+            "stretch" => image.resize_exact(w, h, image::imageops::FilterType::Triangle),
+            "fit" => image.resize(w, h, image::imageops::FilterType::Triangle),
+            "center" | "tile" => image.thumbnail(w.max(1024), h.max(1024)),
+            _ => image.resize_to_fill(w, h, image::imageops::FilterType::Triangle),
+        };
+        let (tw, th) = (scaled.width(), scaled.height());
         let rgba = scaled.to_rgba8();
-        let color = ColorImage::from_rgba_unmultiplied([w as usize, h as usize], rgba.as_raw());
-        let tex = ctx.load_texture(format!("wallpaper-{w}x{h}"), color, TextureOptions::LINEAR);
-        self.wallpaper = Some((key, w, h, tex.clone()));
-        Some(tex)
+        let color =
+            ColorImage::from_rgba_unmultiplied([tw as usize, th as usize], rgba.as_raw());
+        let tex = ctx.load_texture(format!("wallpaper-{tw}x{th}"), color, TextureOptions::LINEAR);
+        self.wallpaper = Some((key, tw, th, tex.clone()));
+        Some((tex, tw, th))
+    }
+}
+
+
+/// Rasterize SVG icon bytes to PNG via rsvg-convert (librsvg2-bin), cached
+/// by content hash under ~/.cache/infinity/icons. Non-SVG bytes pass
+/// through unchanged.
+fn rasterize_svg_if_needed(bytes: &[u8], px: u32) -> Option<Vec<u8>> {
+    let is_svg = !bytes.starts_with(&[0x89, b'P', b'N', b'G'])
+        && bytes.iter().take(512).any(|b| *b == b'<');
+    if !is_svg {
+        return Some(bytes.to_vec());
+    }
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for b in bytes {
+        hash ^= *b as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    let dir = format!("{}/.cache/infinity/icons", crate::system::home_dir());
+    std::fs::create_dir_all(&dir).ok()?;
+    let png = format!("{dir}/{hash:016x}-{px}.png");
+    if let Ok(b) = std::fs::read(&png) {
+        if !b.is_empty() {
+            return Some(b);
+        }
+    }
+    let svg = format!("{dir}/{hash:016x}.svg");
+    std::fs::write(&svg, bytes).ok()?;
+    let ok = std::process::Command::new("rsvg-convert")
+        .args(["-w", &px.to_string(), "-h", &px.to_string(), "-o", &png, &svg])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if ok {
+        std::fs::read(&png).ok()
+    } else {
+        None
     }
 }
 
