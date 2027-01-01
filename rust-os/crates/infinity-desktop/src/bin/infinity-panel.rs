@@ -517,7 +517,54 @@ impl TaskbarApp {
         self.pinned = apps::load_pin_keys();
         if self.desktop_scan.elapsed() > Duration::from_secs(5) {
             self.desktop_scan = Instant::now();
-            self.desktops = apps::scan_desktop_apps();
+            let new = apps::scan_desktop_apps();
+            let sig = |v: &Vec<DesktopApp>| {
+                v.iter()
+                    .map(|a| format!("{}|{}|{}", a.id, a.icon, a.exec.join(" ")))
+                    .collect::<Vec<_>>()
+            };
+            if sig(&new) != sig(&self.desktops) {
+                self.desktops = new;
+                self.icons.invalidate();
+                // gio/xdg-open/GTK read caches, Start reads files directly:
+                // refresh user-writable caches so new apps/mime types work
+                // everywhere. System dirs are dpkg-trigger territory.
+                std::thread::spawn(|| {
+                    let home = system::home_dir();
+                    for dir in [
+                        format!("{home}/.local/share/applications"),
+                        format!(
+                            "{home}/.local/share/flatpak/exports/share/applications"
+                        ),
+                    ] {
+                        let _ = std::process::Command::new("update-desktop-database")
+                            .arg(&dir)
+                            .stdout(std::process::Stdio::null())
+                            .stderr(std::process::Stdio::null())
+                            .status();
+                    }
+                    for (cmd, args) in [
+                        (
+                            "gtk-update-icon-cache",
+                            vec![
+                                "-f".to_string(),
+                                "-t".to_string(),
+                                format!("{home}/.local/share/icons/hicolor"),
+                            ],
+                        ),
+                        (
+                            "update-mime-database",
+                            vec![format!("{home}/.local/share/mime")],
+                        ),
+                    ] {
+                        let _ = std::process::Command::new(cmd)
+                            .args(&args)
+                            .stdout(std::process::Stdio::null())
+                            .stderr(std::process::Stdio::null())
+                            .status();
+                    }
+                });
+            }
         }
     }
 
