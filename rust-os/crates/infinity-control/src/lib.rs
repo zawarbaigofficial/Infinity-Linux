@@ -487,6 +487,7 @@ pub enum BadgeIcon {
     Privacy,
     Firewall,
     About,
+    Path,
     App,
     Package,
     Check,
@@ -507,6 +508,7 @@ pub fn badge_color(icon: BadgeIcon) -> Color32 {
         BadgeIcon::Privacy => Color32::from_rgb(0xF8, 0x71, 0x71),
         BadgeIcon::Firewall => Color32::from_rgb(0xFF, 0xA8, 0x4D),
         BadgeIcon::About => Color32::from_rgb(0x63, 0xE2, 0xFF),
+        BadgeIcon::Path => Color32::from_rgb(0x34, 0xD3, 0x99),
         BadgeIcon::App => Color32::from_rgb(0x7D, 0xC8, 0xFF),
         BadgeIcon::Package => Color32::from_rgb(0xB4, 0x7E, 0xFF),
         BadgeIcon::Check => ACCENT_GREEN,
@@ -638,6 +640,19 @@ pub fn paint_badge(painter: &egui::Painter, rect: egui::Rect, icon: BadgeIcon) {
         BadgeIcon::About => {
             painter.circle_stroke(c + egui::Vec2::new(-3.0 * s, 0.0), 3.6 * s, st);
             painter.circle_stroke(c + egui::Vec2::new(3.0 * s, 0.0), 3.6 * s, st);
+        }
+        BadgeIcon::Path => {
+            painter.add(egui::Shape::line(
+                vec![
+                    c + egui::Vec2::new(-5.5 * s, 5.5 * s),
+                    c + egui::Vec2::new(-1.0 * s, 5.5 * s),
+                    c + egui::Vec2::new(-1.0 * s, -1.0 * s),
+                    c + egui::Vec2::new(5.5 * s, -5.5 * s),
+                ],
+                st,
+            ));
+            dot(-5.5, 5.5, 1.6);
+            dot(5.5, -5.5, 1.6);
         }
         BadgeIcon::App => {
             let r = egui::Rect::from_center_size(c, egui::Vec2::new(12.0 * s, 10.5 * s));
