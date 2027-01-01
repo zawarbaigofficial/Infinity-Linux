@@ -27,6 +27,8 @@ pub enum IconKind {
     Settings,
     Installer,
     Screenshot,
+    Clipboard,
+    Passwords,
     Trash,
     Generic,
 }
@@ -57,6 +59,8 @@ impl IconKind {
             IconKind::Settings => "settings",
             IconKind::Installer => "installer",
             IconKind::Screenshot => "screenshot",
+            IconKind::Clipboard => "clipboard",
+            IconKind::Passwords => "passwords",
             IconKind::Trash => "trash",
             IconKind::Generic => "generic",
         }
@@ -75,6 +79,8 @@ impl IconKind {
             IconKind::Software => &["org.gnome.Software", "gnome-software", "software-store"],
             IconKind::Settings => &["infinity-settings", "org.gnome.Settings", "preferences-system"],
             IconKind::Screenshot => &["infinity-screenshot", "applets-screenshots", "org.gnome.Screenshot", "gnome-screenshot"],
+            IconKind::Clipboard => &["infinity-clipboard", "edit-paste"],
+            IconKind::Passwords => &["infinity-passwords", "dialog-password", "seahorse"],
             IconKind::Trash => &["infinity-trash", "user-trash-full", "user-trash"],
             IconKind::Installer | IconKind::Generic => &[],
         }
@@ -94,7 +100,7 @@ impl IconKind {
             IconKind::Settings => Some(include_bytes!("../assets/settings.png")),
             IconKind::Screenshot => Some(include_bytes!("../assets/screenshot.png")),
             IconKind::Trash => Some(include_bytes!("../assets/trash.png")),
-            IconKind::Installer | IconKind::Generic => None,
+            IconKind::Installer | IconKind::Clipboard | IconKind::Passwords | IconKind::Generic => None,
         }
     }
 
@@ -114,12 +120,39 @@ impl IconKind {
     }
 }
 
+fn icon_roots() -> Vec<String> {
+    let home = crate::system::home_dir();
+    vec![
+        format!("{home}/.local/share/icons"),
+        format!("{home}/.local/share/flatpak/exports/share/icons"),
+        "/var/lib/flatpak/exports/share/icons".to_string(),
+        "/usr/local/share/icons/hicolor".to_string(),
+    ]
+    .into_iter()
+    .chain(ICON_ROOTS.iter().map(|s| s.to_string()))
+    .collect()
+}
+
 fn find_icon_file(name: &str) -> Option<Vec<u8>> {
     let name = name.trim();
     if name.is_empty() || name.contains('/') {
         return None;
     }
-    for root in ICON_ROOTS {
+    for root in icon_roots() {
+        // Flatpak export layout: {root}/{name}.png (and hicolor subdir).
+        for path in [
+            format!("{root}/{name}.png"),
+            format!("{root}/hicolor/256x256/apps/{name}.png"),
+            format!("{root}/hicolor/128x128/apps/{name}.png"),
+            format!("{root}/hicolor/64x64/apps/{name}.png"),
+            format!("{root}/hicolor/48x48/apps/{name}.png"),
+        ] {
+            if let Ok(bytes) = std::fs::read(&path) {
+                if !bytes.is_empty() {
+                    return Some(bytes);
+                }
+            }
+        }
         for size in ICON_SIZES {
             for sub in ["apps", "places", "devices", "categories", "status", "mimetypes"] {
                 let path = format!("{root}/{size}/{sub}/{name}.png");
@@ -390,6 +423,8 @@ impl IconSet {
             (IconKind::Settings, app.contains("settings")),
             (IconKind::Monitor, app.contains("task-manager") || title.contains("task manager")),
             (IconKind::Screenshot, app.contains("screenshot") || title.contains("screenshot")),
+            (IconKind::Clipboard, app.contains("clipboard") || title.contains("clipboard")),
+            (IconKind::Passwords, app.contains("password") || title.contains("password")),
             (IconKind::Trash, app.contains("trash") || app.contains("recycle") || title.contains("trash") || title.contains("recycle")),
             (IconKind::ThisPc, app.contains("thispc") || app.contains("this-pc") || title.contains("this pc") || title.contains("computer")),
         ];
