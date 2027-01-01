@@ -50,4 +50,7 @@ fi
 
 echo "infinity-final: Syncing filesystems..."
 sync
+# Install-time daemon block ends here: grubcfg/bootloader start no
+# services, and the installed system must not ship policy-rc.d.
+rm -f "${ROOT}/usr/sbin/policy-rc.d"
 echo "infinity-final script completed successfully."
