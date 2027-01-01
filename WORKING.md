@@ -115,6 +115,15 @@ Rules:
 
 ## Work log
 
+### 2027-01-01 — Hardware-fix integration 2 (OS shell/build/installer, slices A-E)
+- **Agent:** Integrator 2 (free-model slice patches A-E, mechanical apply)
+- **Commit:** `pending`
+- **Changed:** Limine wallpaper + block-art splash (compact too, early start, fbcon/efifb/sysfb/ntfs3 initramfs modules); one-time classic->smooth taskbar migration + seed marker; session env (Infinity:labwc, wayland,x11 / wayland;xcb, flatpak dirs, DISPLAY + dbus activation for panel); full mimeapps defaults, Brave entry no longer clobbered, Calamares entry hidden, clipboard/passwords/screenshot icons + PNG rasterize, final desktop/icon caches, viewers/office optional packages, xclip, profile.d user PATH; udisks2 mount_options (ntfs-3g first), linux-modules-extra fetch, fs helper/module build asserts, fs module preload; installer infinity-umount replaces stock umount, policy-rc.d during install, skel/live/target .cache seeding + die-on-chown + write test, session home XDG self-heal + runtime-cache fallback, panel watchdog 120/90/180s + pre-existing panel health check.
+- **Files:** `build-live-iso.sh`, `rust-os/boot/{limine.conf,initramfs-init.sh,infinity-splash.sh}`, `rust-os/desktop/{infinity-session.sh,infinity-setup.sh}`, `installer/calamares/settings.conf`, `installer/calamares/modules/shellprocess-infinity-umount.conf` (new), `installer/calamares/scripts/{infinity-umount.sh (new),infinity-setup.sh,infinity-final.sh}`, `WORKING.md`
+- **Checked:** Exact-anchor plain-text edits only (every anchor matched expected count); splash art rows measured 47/25 chars; mental shell-syntax review. Nothing run or built, per integrator instruction.
+- **Not checked:** sh -n, cargo, ISO build, QEMU/hardware boot, mount, install-to-Finish, mime/icon resolution in rootfs.
+- **Next:** Integrator 1 crate hunks (panel/settings/apps/icons/terminal/desktop labels), then compile + ISO build + QEMU install/boot test.
+
 ### 2026-12-31 — Clipboard and Password Manager Integration
 
 - **Agent:** Gemini (Parallel Agents) & InfinityLinuxManager
