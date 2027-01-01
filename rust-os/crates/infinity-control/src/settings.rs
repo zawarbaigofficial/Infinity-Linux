@@ -10,9 +10,10 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::Receiver;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Color32, Margin, RichText, Rounding, Stroke};
 
@@ -195,26 +196,171 @@ struct AppRow {
     name: String,
     exec: String,
     source: String,
+    path: String,
 }
 
-/// Launch a .desktop entry's Exec line with argv (never through a shell).
+/// Launch a .desktop entry: gio handles Exec quoting, field codes,
+/// DBusActivatable and Terminal=true correctly.
 fn open_desktop_app(app: &AppRow) {
-    let mut parts = app.exec.split_whitespace();
-    let Some(program) = parts.next() else { return };
-    let program = program.trim_matches('"');
-    if program.is_empty() {
-        return;
-    }
-    let args: Vec<&str> = parts
-        .map(|arg| arg.trim_matches('"'))
-        .filter(|arg| !arg.is_empty() && !arg.starts_with('%'))
-        .collect();
-    let _ = Command::new(program)
-        .args(args)
+    let _ = Command::new("gio")
+        .args(["launch", &app.path])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn();
+}
+
+const WP_IMAGE_EXTS: &[&str] = &[
+    "jpg", "jpeg", "png", "webp", "gif", "bmp", "avif", "heic", "tiff",
+];
+const WP_VIDEO_EXTS: &[&str] = &["mp4", "webm", "mkv", "mov", "m4v"];
+
+/// Expand ~/ and relative-to-home paths; the old code stored the raw typed
+/// string, so "~/Pictures/x.jpg" failed and "Pictures/x.png" resolved
+/// against two different CWDs in Settings vs the desktop.
+fn expand_user_path(raw: &str) -> PathBuf {
+    let raw = raw.trim();
+    if let Some(rest) = raw.strip_prefix("~/") {
+        return home_dir().join(rest);
+    }
+    if raw == "~" {
+        return home_dir();
+    }
+    let p = PathBuf::from(raw);
+    if p.is_absolute() {
+        p
+    } else {
+        home_dir().join(p)
+    }
+}
+
+fn wp_custom_dir() -> PathBuf {
+    home_dir().join(".local/share/backgrounds/infinity/custom")
+}
+
+fn content_tag(path: &Path) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    if let Ok(bytes) = fs::read(path) {
+        bytes.hash(&mut h);
+    }
+    format!("{:016x}", h.finish())
+}
+
+/// Animated? ffprobe ships with ffmpeg. >1 frame or a real duration means
+/// live; a static webp/gif stays a still.
+fn is_animated(path: &Path) -> bool {
+    let out = cmd_output(
+        "/usr/bin/ffprobe",
+        &[
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=nb_frames,duration",
+            "-of",
+            "csv=p=0",
+            &path.to_string_lossy(),
+        ],
+    );
+    let mut it = out.split(',');
+    let frames: u64 = it.next().and_then(|s| s.trim().parse().ok()).unwrap_or(1);
+    let dur: f64 = it.next().and_then(|s| s.trim().parse().ok()).unwrap_or(0.0);
+    frames > 1 || dur > 0.1
+}
+
+fn ffmpeg_poster(src: &Path, dst: &Path) -> Result<(), String> {
+    for ss in ["1", "0"] {
+        // -ss 1 fails on short clips/GIFs; retry at 0.
+        let ok = Command::new("/usr/bin/ffmpeg")
+            .args(["-nostdin", "-y", "-ss", ss, "-i"])
+            .arg(src)
+            .args(["-frames:v", "1", "-vf", "scale='min(1920,iw)':-2"])
+            .arg(dst)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if ok && dst.is_file() {
+            return Ok(());
+        }
+    }
+    Err("Could not read a frame from that file (unsupported or corrupt?)".into())
+}
+
+/// Validate + copy/normalise `raw` into the custom dir and write config.
+/// Returns the new `wallpaper=` value. Copying means the wallpaper survives
+/// the USB stick being unplugged and same-path overwrites cannot go stale.
+fn apply_wallpaper_file(raw: &str) -> Result<String, String> {
+    let src = expand_user_path(raw);
+    if !src.is_file() {
+        return Err(format!("File not found: {}", src.display()));
+    }
+    let ext = src
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let dir = wp_custom_dir();
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let stem = src
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("wallpaper")
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect::<String>();
+    let tag = content_tag(&src);
+    let mut cfg = read_config();
+    let value = if WP_VIDEO_EXTS.contains(&ext.as_str())
+        || (["gif", "webp"].contains(&ext.as_str()) && is_animated(&src))
+    {
+        let dst = dir.join(format!("{stem}-{tag}.{ext}"));
+        if !dst.is_file() {
+            fs::copy(&src, &dst).map_err(|e| e.to_string())?;
+        }
+        let poster = dir.join(format!("{stem}-{tag}-poster.png"));
+        ffmpeg_poster(&dst, &poster)?;
+        cfg.insert(
+            "wallpaper_poster".into(),
+            poster.to_string_lossy().into_owned(),
+        );
+        format!("live:{}", dst.display())
+    } else if WP_IMAGE_EXTS.contains(&ext.as_str()) {
+        // Normalise any picture (webp/avif/heic/EXIF-rotated jpeg) to PNG,
+        // capped at 2560 wide: desktop decode is then always png, upright.
+        let dst = dir.join(format!("{stem}-{tag}.png"));
+        let ok = Command::new("/usr/bin/ffmpeg")
+            .args(["-nostdin", "-y", "-i"])
+            .arg(&src)
+            .args(["-frames:v", "1", "-vf", "scale='min(2560,iw)':-2"])
+            .arg(&dst)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if !ok || !dst.is_file() {
+            return Err("That picture could not be decoded (unsupported or corrupt?)".into());
+        }
+        cfg.remove("wallpaper_poster");
+        format!("image:{}", dst.display())
+    } else {
+        return Err(format!(
+            "Unsupported file type .{ext} — use a picture (jpg/png/webp) or video (mp4/webm)"
+        ));
+    };
+    cfg.insert("wallpaper".into(), value.clone());
+    write_config(&cfg)?;
+    Ok(value)
 }
 
 const WALLPAPERS: &[(&str, &str, Color32)] = &[
@@ -487,6 +633,15 @@ struct SettingsApp {
     path_loaded: bool,
     path_dirty: bool,
     path_ffmpeg: String,
+    wallpaper_fit: String,
+    wallpaper_dim: u32,
+    wallpaper_live_fps: u32,
+    wallpaper_pause_battery: bool,
+    wallpaper_pause_fullscreen: bool,
+    wallpaper_slideshow_mins: u32,
+    picker_dir: Option<PathBuf>,
+    wallpaper_rx: Option<Receiver<String>>,
+    apps_refreshed: Instant,
 }
 
 impl SettingsApp {
@@ -516,6 +671,30 @@ impl SettingsApp {
         let filemanager_appearance = valid_fm_appearance(&config_value(&config, "filemanager_appearance", "opaque"));
         let filemanager_glass_alpha = parse_fm_glass_percent(&config_value(&config, "filemanager_glass_alpha", "0.82"));
         let search_visible = config_value(&config, "search_visible", "true") != "false";
+        let wallpaper_fit = {
+            let v = config_value(&config, "wallpaper_fit", "fill");
+            if ["fill", "fit", "stretch", "center", "tile"].contains(&v.as_str()) {
+                v
+            } else {
+                "fill".to_string()
+            }
+        };
+        let wallpaper_dim = config_value(&config, "wallpaper_dim", "0")
+            .parse::<u32>()
+            .unwrap_or(0)
+            .min(80);
+        let wallpaper_live_fps = config_value(&config, "wallpaper_live_fps", "15")
+            .parse::<u32>()
+            .unwrap_or(15)
+            .clamp(5, 30);
+        let wallpaper_pause_battery =
+            config_value(&config, "wallpaper_pause_battery", "true") != "false";
+        let wallpaper_pause_fullscreen =
+            config_value(&config, "wallpaper_pause_fullscreen", "true") != "false";
+        let wallpaper_slideshow_mins = config_value(&config, "wallpaper_slideshow_mins", "15")
+            .parse::<u32>()
+            .unwrap_or(15)
+            .clamp(1, 1440);
         let mut app = Self {
             section,
             accent: config_value(&config, "accent", "cyan"),
@@ -597,6 +776,15 @@ impl SettingsApp {
             path_loaded: false,
             path_dirty: false,
             path_ffmpeg: String::new(),
+            wallpaper_fit,
+            wallpaper_dim,
+            wallpaper_live_fps,
+            wallpaper_pause_battery,
+            wallpaper_pause_fullscreen,
+            wallpaper_slideshow_mins,
+            picker_dir: None,
+            wallpaper_rx: None,
+            apps_refreshed: Instant::now(),
         };
         app.refresh_network();
         app.refresh_devices();
@@ -606,8 +794,28 @@ impl SettingsApp {
     }
 
     fn save_config(&mut self) -> bool {
-        let mut cfg = self.config.clone();
+        // Merge into the current file, not the snapshot from app start:
+        // the panel/PATH page may have written keys since we opened.
+        let mut cfg = read_config();
         cfg.insert("wallpaper".into(), self.wallpaper.clone());
+        cfg.insert("wallpaper_fit".into(), self.wallpaper_fit.clone());
+        cfg.insert("wallpaper_dim".into(), self.wallpaper_dim.to_string());
+        cfg.insert(
+            "wallpaper_live_fps".into(),
+            self.wallpaper_live_fps.to_string(),
+        );
+        cfg.insert(
+            "wallpaper_pause_battery".into(),
+            self.wallpaper_pause_battery.to_string(),
+        );
+        cfg.insert(
+            "wallpaper_pause_fullscreen".into(),
+            self.wallpaper_pause_fullscreen.to_string(),
+        );
+        cfg.insert(
+            "wallpaper_slideshow_mins".into(),
+            self.wallpaper_slideshow_mins.to_string(),
+        );
         cfg.insert("accent".into(), self.accent.clone());
         cfg.insert("gtk_theme".into(), self.gtk_theme.clone());
         cfg.insert("icon_theme".into(), self.icon_theme.clone());
@@ -728,28 +936,53 @@ impl SettingsApp {
     }
 
     fn refresh_apps(&mut self) {
+        self.apps_refreshed = Instant::now();
         let mut rows: Vec<AppRow> = Vec::new();
-        let user_flatpak = format!(
-            "{}/.local/share/flatpak/exports/share/applications",
-            home_dir().display()
-        );
+        let mut seen_ids: Vec<String> = Vec::new();
+        let home = home_dir().display().to_string();
+        // Priority order, same as the panel scanner: user entries shadow
+        // system ones. Dedup by desktop-file id (file stem), not by name,
+        // so an apt and a Flatpak build of one app both stay listed.
         let dirs = [
+            format!("{home}/.local/share/applications"),
+            format!("{home}/.local/share/flatpak/exports/share/applications"),
+            "/usr/local/share/applications".to_string(),
             "/usr/share/applications".to_string(),
             "/var/lib/flatpak/exports/share/applications".to_string(),
-            user_flatpak,
         ];
         for dir in dirs {
             let Ok(entries) = fs::read_dir(&dir) else { continue };
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.extension().and_then(|e| e.to_str()) != Some("desktop") {
+            let mut paths: Vec<PathBuf> = entries
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("desktop"))
+                .collect();
+            paths.sort();
+            for path in paths {
+                let id = path
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                if id.is_empty() || seen_ids.contains(&id) {
                     continue;
                 }
-                let Ok(text) = fs::read_to_string(&path) else { continue };
+                seen_ids.push(id);
+                let Ok(bytes) = fs::read(&path) else { continue };
+                let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes);
+                let text = String::from_utf8_lossy(bytes);
                 let mut name = String::new();
                 let mut exec = String::new();
                 let mut hidden = false;
+                let mut in_entry = false;
                 for line in text.lines() {
+                    let line = line.trim();
+                    if line.starts_with('[') {
+                        in_entry = line.eq_ignore_ascii_case("[Desktop Entry]");
+                        continue;
+                    }
+                    if !in_entry {
+                        continue;
+                    }
                     if let Some(v) = line.strip_prefix("Name=") {
                         if name.is_empty() {
                             name = v.trim().to_string();
@@ -758,14 +991,13 @@ impl SettingsApp {
                         if exec.is_empty() {
                             exec = v.trim().to_string();
                         }
-                    } else if line.trim() == "NoDisplay=true" {
+                    } else if line.eq_ignore_ascii_case("Hidden=true")
+                        || line.eq_ignore_ascii_case("NoDisplay=true")
+                    {
                         hidden = true;
                     }
                 }
                 if hidden || name.is_empty() || exec.is_empty() {
-                    continue;
-                }
-                if rows.iter().any(|r| r.name == name) {
                     continue;
                 }
                 let source = if dir.contains("flatpak") || exec.contains("flatpak") {
@@ -777,6 +1009,7 @@ impl SettingsApp {
                     name,
                     exec,
                     source: source.to_string(),
+                    path: path.to_string_lossy().into_owned(),
                 });
             }
         }
@@ -1086,6 +1319,33 @@ impl SettingsApp {
         self.busy = true;
         self.job_log = message.to_string();
         self.job_rx = Some(run_background(job));
+    }
+
+    fn start_wallpaper_apply(&mut self, raw: String) {
+        self.status = "Applying wallpaper…".to_string();
+        // run_background returns Receiver<String>: encode Ok/Err in-band.
+        self.wallpaper_rx = Some(run_background(move || {
+            match apply_wallpaper_file(&raw) {
+                Ok(v) => format!("OK:{v}"),
+                Err(e) => format!("ERR:{e}"),
+            }
+        }));
+    }
+
+    fn poll_wallpaper(&mut self) {
+        if let Some(rx) = &self.wallpaper_rx {
+            if let Ok(result) = rx.try_recv() {
+                self.wallpaper_rx = None;
+                if let Some(v) = result.strip_prefix("OK:") {
+                    self.wallpaper = v.to_string();
+                    self.config = read_config();
+                    self.status =
+                        "Wallpaper applied — desktop updates within a second".to_string();
+                } else if let Some(e) = result.strip_prefix("ERR:") {
+                    self.status = e.to_string();
+                }
+            }
+        }
     }
 
     fn poll_job(&mut self) {
@@ -1762,6 +2022,113 @@ impl SettingsApp {
         });
     }
 
+    fn draw_wallpaper_picker(&mut self, ui: &mut egui::Ui) {
+        let Some(dir) = self.picker_dir.clone() else {
+            return;
+        };
+        let mut open = true;
+        let mut chosen: Option<PathBuf> = None;
+        let mut nav: Option<PathBuf> = None;
+        let mut fill: Option<String> = None;
+        egui::Window::new("Choose wallpaper")
+            .open(&mut open)
+            .collapsible(false)
+            .default_size([620.0, 440.0])
+            .show(ui.ctx(), |ui| {
+                ui.horizontal(|ui| {
+                    if ui.button("Up").clicked() {
+                        nav = dir.parent().map(|p| p.to_path_buf());
+                    }
+                    ui.label(dir.display().to_string());
+                    if ui.button("Use this folder as slideshow").clicked() {
+                        chosen = Some(dir.clone());
+                    }
+                });
+                ui.separator();
+                egui::ScrollArea::vertical()
+                    .max_height(340.0)
+                    .show(ui, |ui| {
+                        let mut entries: Vec<PathBuf> = fs::read_dir(&dir)
+                            .map(|rd| rd.flatten().map(|e| e.path()).collect())
+                            .unwrap_or_default();
+                        entries.sort_by_key(|p| {
+                            (
+                                !p.is_dir(),
+                                p.file_name()
+                                    .unwrap_or_default()
+                                    .to_string_lossy()
+                                    .to_lowercase(),
+                            )
+                        });
+                        for p in entries {
+                            let name = p
+                                .file_name()
+                                .unwrap_or_default()
+                                .to_string_lossy()
+                                .into_owned();
+                            if name.starts_with('.') {
+                                continue;
+                            }
+                            if p.is_dir() {
+                                if ui
+                                    .selectable_label(false, format!("[folder] {name}"))
+                                    .clicked()
+                                {
+                                    nav = Some(p);
+                                }
+                            } else {
+                                let ext = p
+                                    .extension()
+                                    .and_then(|e| e.to_str())
+                                    .unwrap_or("")
+                                    .to_ascii_lowercase();
+                                if WP_IMAGE_EXTS.contains(&ext.as_str())
+                                    || WP_VIDEO_EXTS.contains(&ext.as_str())
+                                {
+                                    let r = ui.selectable_label(false, name);
+                                    if r.double_clicked() {
+                                        chosen = Some(p);
+                                    } else if r.clicked() {
+                                        fill = Some(p.to_string_lossy().into_owned());
+                                    }
+                                }
+                            }
+                        }
+                    });
+                ui.label(
+                    "Double-click a picture or video to apply it. Single click fills the path box.",
+                );
+            });
+        if let Some(f) = fill {
+            self.image_path = f;
+        }
+        if let Some(d) = nav {
+            self.picker_dir = Some(d);
+        }
+        if !open {
+            self.picker_dir = None;
+        }
+        if let Some(p) = chosen {
+            self.picker_dir = None;
+            if p.is_dir() {
+                let mut cfg = read_config();
+                let value = format!("slideshow:{}", p.display());
+                cfg.insert("wallpaper".into(), value.clone());
+                cfg.remove("wallpaper_poster");
+                match write_config(&cfg) {
+                    Ok(()) => {
+                        self.wallpaper = value;
+                        self.config = cfg;
+                        self.status = "Slideshow wallpaper applied".into();
+                    }
+                    Err(e) => self.status = format!("Could not save: {e}"),
+                }
+            } else {
+                self.start_wallpaper_apply(p.to_string_lossy().into_owned());
+            }
+        }
+    }
+
     fn draw_personalization(&mut self, ui: &mut egui::Ui) {
         section_title(
             ui,
@@ -1837,30 +2204,144 @@ impl SettingsApp {
                     .color(palette().text_dim),
             );
             ui.add_space(4.0);
-            ui.label(RichText::new("Or use an image from this computer").color(palette().text_dim));
+            ui.label(
+                RichText::new("Or use a picture, video or animated image from this computer")
+                    .color(palette().text_dim),
+            );
             ui.horizontal(|ui| {
+                if primary_button(ui, "Browse…", true) {
+                    let pics = home_dir().join("Pictures");
+                    self.picker_dir = Some(if pics.is_dir() { pics } else { home_dir() });
+                }
                 ui.add(
                     egui::TextEdit::singleline(&mut self.image_path)
-                        .desired_width(420.0)
-                        .hint_text("Pictures/wallpaper.png"),
+                        .desired_width(380.0)
+                        .hint_text("~/Pictures/wallpaper.png"),
                 );
-                if primary_button(ui, "Use image", true) {
+                if primary_button(ui, "Use file", true) {
                     let path = self.image_path.trim().to_string();
-                    if std::path::Path::new(&path).is_file() {
-                        self.wallpaper = format!("image:{path}");
+                    if !path.is_empty() {
+                        self.start_wallpaper_apply(path);
+                    }
+                }
+            });
+            ui.label(
+                RichText::new("jpg/png/webp/gif/bmp/avif/heic pictures and mp4/webm/mov live wallpapers. You can also drag a file onto this window.")
+                    .size(11.0)
+                    .color(palette().text_dim),
+            );
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.label("Fit");
+                let prev_fit = self.wallpaper_fit.clone();
+                egui::ComboBox::from_id_salt("wallpaper-fit")
+                    .selected_text(match self.wallpaper_fit.as_str() {
+                        "fit" => "Fit",
+                        "stretch" => "Stretch",
+                        "center" => "Centre",
+                        "tile" => "Tile",
+                        _ => "Fill",
+                    })
+                    .width(130.0)
+                    .show_ui(ui, |ui| {
+                        for (id, label) in [
+                            ("fill", "Fill"),
+                            ("fit", "Fit"),
+                            ("stretch", "Stretch"),
+                            ("center", "Centre"),
+                            ("tile", "Tile"),
+                        ] {
+                            if menu_check_item(ui, self.wallpaper_fit == id, label) {
+                                self.wallpaper_fit = id.to_string();
+                            }
+                        }
+                    });
+                if self.wallpaper_fit != prev_fit {
+                    self.save_config();
+                }
+                let dim = ui.add(
+                    egui::Slider::new(&mut self.wallpaper_dim, 0..=80).text("Dim %"),
+                );
+                if dim.changed() {
+                    self.save_config();
+                }
+            });
+            ui.horizontal(|ui| {
+                let fps = ui.add(
+                    egui::Slider::new(&mut self.wallpaper_live_fps, 5..=30)
+                        .text("Live fps"),
+                );
+                if fps.changed() {
+                    self.save_config();
+                }
+                let mins = ui.add(
+                    egui::Slider::new(&mut self.wallpaper_slideshow_mins, 1..=1440)
+                        .text("Slideshow min"),
+                );
+                if mins.changed() {
+                    self.save_config();
+                }
+            });
+            ui.horizontal(|ui| {
+                if ui
+                    .checkbox(&mut self.wallpaper_pause_battery, "Pause live on battery")
+                    .changed()
+                {
+                    self.save_config();
+                }
+                if ui
+                    .checkbox(
+                        &mut self.wallpaper_pause_fullscreen,
+                        "Pause live under fullscreen apps",
+                    )
+                    .changed()
+                {
+                    self.save_config();
+                }
+            });
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label("Solid colour");
+                for (hex, color) in [
+                    ("#1B2A4A", Color32::from_rgb(0x1B, 0x2A, 0x4A)),
+                    ("#0B3D2E", Color32::from_rgb(0x0B, 0x3D, 0x2E)),
+                    ("#3A1B4A", Color32::from_rgb(0x3A, 0x1B, 0x4A)),
+                    ("#4A1B1B", Color32::from_rgb(0x4A, 0x1B, 0x1B)),
+                    ("#222222", Color32::from_rgb(0x22, 0x22, 0x22)),
+                    ("#E8E8E8", Color32::from_rgb(0xE8, 0xE8, 0xE8)),
+                ] {
+                    let resp = ui.add_sized(
+                        [36.0, 24.0],
+                        egui::Button::new("").fill(color).rounding(Rounding::same(4.0)),
+                    );
+                    if resp.clicked() {
+                        self.wallpaper = format!("color:{hex}");
                         self.save_config();
-                    } else {
-                        self.status = format!("Image not found: {path}");
                     }
                 }
             });
             ui.add_space(4.0);
+            let kind = if self.wallpaper.starts_with("live:") {
+                "live wallpaper"
+            } else if self.wallpaper.starts_with("slideshow:") {
+                "slideshow"
+            } else if self.wallpaper.starts_with("color:") {
+                "solid colour"
+            } else if self.wallpaper.starts_with("image:") {
+                "custom picture"
+            } else {
+                "preset"
+            };
             ui.label(
-                RichText::new(format!("Active background: {}", self.wallpaper))
-                    .size(11.5)
-                    .color(palette().text_dim),
+                RichText::new(format!(
+                    "Active background: {} ({kind})",
+                    self.wallpaper
+                ))
+                .size(11.5)
+                .color(palette().text_dim),
             );
         });
+        self.draw_wallpaper_picker(ui);
         card(ui, "Accent colour", |ui| {
             ui.horizontal_wrapped(|ui| {
                 for (id, name, color) in ACCENTS {
@@ -2252,6 +2733,9 @@ impl SettingsApp {
     }
 
     fn draw_apps(&mut self, ui: &mut egui::Ui) {
+        if self.apps_refreshed.elapsed() > Duration::from_secs(5) {
+            self.refresh_apps();
+        }
         section_title(ui, "Apps", "Installed applications and the Software center");
         card(ui, "Software", |ui| {
             ui.label("Software is Ubuntu's GNOME Software center. It installs .deb packages through PackageKit/APT and Flatpak apps from Flathub. Snap packages are not supported in Infinity OS.");
@@ -2985,6 +3469,15 @@ impl eframe::App for SettingsApp {
             return;
         }
         self.poll_job();
+        self.poll_wallpaper();
+        let dropped: Vec<PathBuf> = ctx
+            .input(|i| i.raw.dropped_files.clone())
+            .into_iter()
+            .filter_map(|f| f.path)
+            .collect();
+        if let Some(path) = dropped.into_iter().next() {
+            self.start_wallpaper_apply(path.to_string_lossy().into_owned());
+        }
         if let Some(scale) = self.pending_scale.take() {
             ctx.set_zoom_factor(scale.clamp(0.75, 2.0));
         }
