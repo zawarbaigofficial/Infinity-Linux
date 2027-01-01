@@ -107,6 +107,9 @@
     <keybind key="Super_R" onRelease="yes"><action name="Execute" command="infinity-panel --toggle-start" /></keybind>
     <keybind key="W-space"><action name="Execute" command="infinity-panel --toggle-start" /></keybind>
     <keybind key="W-Return"><action name="Execute" command="infinity-terminal" /></keybind>
+    <!-- Ctrl+Alt+T: the standard Linux terminal shortcut. Absolute path so
+         labwc Execute does not depend on the session PATH. -->
+    <keybind key="C-A-t"><action name="Execute" command="/usr/bin/infinity-terminal" /></keybind>
     <keybind key="W-f"><action name="Execute" command="infinity-file-manager" /></keybind>
     <keybind key="W-e"><action name="Execute" command="infinity-settings" /></keybind>
     <keybind key="W-m"><action name="Execute" command="/usr/bin/infinity-task-manager" /></keybind>
