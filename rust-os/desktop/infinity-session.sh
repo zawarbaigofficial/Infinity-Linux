@@ -14,17 +14,17 @@
 # bus are ready before the compositor starts; NetworkManager, the Wi-Fi rescan,
 # audio and the other daemons start in parallel with the desktop.
 
-export XDG_CURRENT_DESKTOP=infinity
-export XDG_SESSION_DESKTOP=infinity
+export XDG_CURRENT_DESKTOP=Infinity:labwc
+export XDG_SESSION_DESKTOP=Infinity
 export XDG_SESSION_TYPE=wayland
 export MOZ_ENABLE_WAYLAND=1
-export GDK_BACKEND=wayland
-export QT_QPA_PLATFORM=wayland
+export GDK_BACKEND=wayland,x11
+export QT_QPA_PLATFORM=wayland;xcb
 export TERM=xterm-256color
 export SHELL=/bin/bash
 export BROWSER=brave-browser
-export PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
-export XDG_DATA_DIRS=/usr/local/share:/usr/share
+export PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/var/lib/flatpak/exports/bin
+export XDG_DATA_DIRS=/usr/local/share:/usr/share:/var/lib/flatpak/exports/share
 export XDG_CONFIG_DIRS=/etc/xdg
 export INFINITY_SESSION_LOG=1
 # No AT-SPI accessibility bus and no bwrap sandbox on this session: GTK and
@@ -211,8 +211,8 @@ fi
 log "desktop user ${DESKTOP_USER} (uid ${DESKTOP_UID}), home ${DESKTOP_HOME}"
 
 # User PATH entries from ~/.config/infinity-desktop/paths.txt (edited via
-# Settings > System > Environment PATH, which opens the file in Infinity
-# Notepad). One absolute path per line; blank lines and # comments are
+# Settings > PATH / Environment, or directly in Infinity Notepad from
+# there). One absolute path per line; blank lines and # comments are
 # ignored. Entries are appended after the system directories so they can
 # never shadow /usr/bin tools (ffmpeg, brave-browser, ...). This script
 # starts as root, so validate strictly and never follow a symlinked file.
@@ -248,6 +248,10 @@ apply_user_paths() {
   fi
 }
 apply_user_paths
+# User/flatpak bins and desktop entries, appended after system dirs.
+PATH="${PATH}:${DESKTOP_HOME}/.local/bin:${DESKTOP_HOME}/.local/share/flatpak/exports/bin"
+XDG_DATA_DIRS="${XDG_DATA_DIRS}:${DESKTOP_HOME}/.local/share/flatpak/exports/share"
+export PATH XDG_DATA_DIRS
 
 # labwc configuration: fill the screen-size placeholders in the rc.xml
 # template so the taskbar and popup windows are pinned to this screen, and
@@ -371,6 +375,18 @@ prepare_labwc_config() {
   if grep -q '@[A-Z_]*@' "${labwc_dir}/rc.xml" 2>/dev/null; then
     log "warning: unresolved @PLACEHOLDER@ found in generated labwc rc.xml"
   fi
+  # One-time migration: legacy classic without the marker becomes smooth;
+  # explicit writers (panel/Settings/seed) set the marker, so a later
+  # explicit classic choice is never overridden.
+  if [ -f "$SETTINGS_CONF" ] && ! grep -q '^taskbar_style_migrated=1' "$SETTINGS_CONF" 2>/dev/null; then
+    if grep -Eq '^taskbar_style=[[:space:]]*[Cc][Ll][Aa][Ss][Ss][Ii][Cc][[:space:]]*$' "$SETTINGS_CONF" 2>/dev/null; then
+      sed -i -E 's/^taskbar_style=[[:space:]]*[Cc][Ll][Aa][Ss][Ss][Ii][Cc][[:space:]]*$/taskbar_style=smooth/' "$SETTINGS_CONF" 2>/dev/null || true
+      log "migrated taskbar_style from classic to smooth (one-time)"
+    elif ! grep -q '^taskbar_style=' "$SETTINGS_CONF" 2>/dev/null; then
+      printf '\ntaskbar_style=smooth\n' >> "$SETTINGS_CONF" 2>/dev/null || true
+    fi
+    printf '\ntaskbar_style_migrated=1\n' >> "$SETTINGS_CONF" 2>/dev/null || true
+  fi
   raw_taskbar_style="$(sed -n 's/^taskbar_style=//p' "$SETTINGS_CONF" 2>/dev/null | head -n1)"
   taskbar_style="$(printf '%s' "$raw_taskbar_style" | tr -d '\r' | tr -d ' ')"
   if [ "$taskbar_style" = "classic" ]; then
@@ -384,6 +400,43 @@ prepare_labwc_config() {
   fi
   log "labwc config prepared for ${SCREEN_W}x${SCREEN_H} (desktop ${DESKTOP_H}px, start ${START_W}x${START_H})"
 }
+# First-boot/out-of-box self-heal: a root-owned or missing .cache (warn-
+# only chown in older installs, root-run helpers) must not keep the
+# panel down. Top-level + wrong-owner cache entries only: never a
+# recursive chown of the whole home every boot, never follow symlinks.
+XDG_CACHE_HOME="${DESKTOP_HOME}/.cache"
+XDG_CONFIG_HOME="${DESKTOP_HOME}/.config"
+XDG_DATA_HOME="${DESKTOP_HOME}/.local/share"
+heal_home_xdg() {
+  for d in "${DESKTOP_HOME}/.cache" "${DESKTOP_HOME}/.config" \
+           "${DESKTOP_HOME}/.local" "${DESKTOP_HOME}/.local/share"; do
+    if [ -L "$d" ]; then
+      log "warning: ${d} is a symlink; not healing through it"
+      continue
+    fi
+    mkdir -p "$d" 2>/dev/null || true
+    chown "${DESKTOP_UID}:${DESKTOP_GID}" "$d" 2>/dev/null || true
+  done
+  chown "${DESKTOP_UID}:${DESKTOP_GID}" "${DESKTOP_HOME}" 2>/dev/null || true
+  chmod 0700 "${DESKTOP_HOME}/.cache" 2>/dev/null || true
+  if [ ! -L "${DESKTOP_HOME}/.cache" ]; then
+    find "${DESKTOP_HOME}/.cache" -xdev ! -user "${DESKTOP_UID}" \
+      -exec chown "${DESKTOP_UID}:${DESKTOP_GID}" {} + 2>/dev/null || true
+  fi
+  # Still not writable as the desktop user? Panel gets a runtime cache
+  # for this boot instead of no taskbar; home cache is retried next boot.
+  if command -v setpriv >/dev/null 2>&1 && \
+     ! setpriv --reuid="${DESKTOP_UID}" --regid="${DESKTOP_GID}" \
+         --clear-groups test -w "${DESKTOP_HOME}/.cache" 2>/dev/null; then
+    XDG_CACHE_HOME="${XDG_RUNTIME_DIR}/cache"
+    mkdir -p "$XDG_CACHE_HOME" 2>/dev/null || true
+    chown "${DESKTOP_UID}:${DESKTOP_GID}" "$XDG_CACHE_HOME" 2>/dev/null || true
+    chmod 0700 "$XDG_CACHE_HOME" 2>/dev/null || true
+    log "warning: ${DESKTOP_HOME}/.cache not writable; using ${XDG_CACHE_HOME} this boot"
+  fi
+  export XDG_CACHE_HOME XDG_CONFIG_HOME XDG_DATA_HOME
+}
+heal_home_xdg
 prepare_labwc_config
 
 # Run a command as the desktop user. setpriv keeps the exported environment;
@@ -402,6 +455,8 @@ fi
 start_compositor_cmd() {
   if [ "$RUN_AS_USER" = 1 ]; then
     HOME="$DESKTOP_HOME" USER="$DESKTOP_USER" LOGNAME="$DESKTOP_USER" \
+      XDG_CACHE_HOME="$XDG_CACHE_HOME" XDG_CONFIG_HOME="$XDG_CONFIG_HOME" \
+      XDG_DATA_HOME="$XDG_DATA_HOME" XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" \
       setpriv --reuid="$DESKTOP_UID" --regid="$DESKTOP_GID" --init-groups "$@"
   else
     "$@"
@@ -764,6 +819,11 @@ for pk in /usr/libexec/packagekitd /usr/lib/packagekit/packagekitd /usr/lib/pack
   fi
 done
 [ "$found_packagekitd" -eq 0 ] && log "warning: packagekitd missing; GNOME Software package operations will fail"
+# Filesystem drivers for internal/USB volumes (non-fatal: ntfs-3g FUSE and
+# on-demand request_module remain as fallback).
+if command -v modprobe >/dev/null 2>&1; then
+  for mod in ntfs3 exfat vfat; do modprobe -q "${mod}" 2>/dev/null || true; done
+fi
 # udisksd: mounts and unmounts internal disks and USB sticks for the "This
 # PC" disk list (there is no systemd to activate it on demand).
 UDISKSD=""
@@ -1108,6 +1168,20 @@ panel_watchdog() {
   heartbeat="${XDG_RUNTIME_DIR}/infinity-panel.heartbeat"
   while pgrep -x -U "$DESKTOP_UID" labwc >/dev/null 2>&1; do
     if taskbar_running; then
+      # Panel not spawned by us: still health-check it. Only a heartbeat
+      # file that exists and is >180s stale proves a hang (a missing
+      # file may just be an externally started panel).
+      if [ -f "$heartbeat" ]; then
+        hb_mtime="$(stat -c %Y "$heartbeat" 2>/dev/null || echo 0)"
+        case "$hb_mtime" in ''|*[!0-9]*) hb_mtime=0 ;; esac
+        if [ "$hb_mtime" -gt 0 ] && [ $(( $(date +%s) - hb_mtime )) -gt 180 ]; then
+          log "panel watchdog: pre-existing infinity-panel heartbeat stale >180s; restarting hung taskbar"
+          existing_pid="$(taskbar_pid || true)"
+          [ -n "$existing_pid" ] && kill_taskbar_pid "$existing_pid" TERM || true
+          sleep 2
+          [ -n "$existing_pid" ] && kill_taskbar_pid "$existing_pid" KILL || true
+        fi
+      fi
       sleep 1
       continue
     fi
@@ -1126,13 +1200,21 @@ panel_watchdog() {
     config_baseline="$(labwc_config_stamp)"
     started="$(date +%s)"
     reconfigure_restart=0
-    start_compositor_cmd env "WAYLAND_DISPLAY=${wl_sock}" infinity-panel \
+    if [ -S /tmp/.X11-unix/X0 ]; then DISPLAY=:0; else DISPLAY=; fi
+    export DISPLAY
+    start_compositor_cmd env "WAYLAND_DISPLAY=${wl_sock}" "DISPLAY=${DISPLAY}" \
+      dbus-update-activation-environment WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP \
+      XDG_DATA_DIRS PATH HOME DBUS_SESSION_BUS_ADDRESS >/tmp/dbus-activation.log 2>&1 ||
+      log "warning: dbus-update-activation-environment failed"
+    start_compositor_cmd env "WAYLAND_DISPLAY=${wl_sock}" "DISPLAY=${DISPLAY}" infinity-panel \
       >>/tmp/infinity-desktop.log 2>&1 < /dev/null &
     panel_pid=$!
     # Wait for exit, but also health-check: the taskbar touches the
-    # heartbeat file every second. If it goes stale for 15 s after a 20 s
-    # startup grace, the panel is hung: terminate it (cmdline-checked)
-    # so the loop below restarts a fresh one.
+    # heartbeat file every second from its UI thread. First boot under
+    # load (font/icon cache generation, slow disk/TCG) can starve that
+    # thread legitimately, so: missing >120s, stale >90s while not in
+    # running state, stale >180s regardless = hung. Terminate
+    # (cmdline-checked) so the loop below restarts a fresh one.
     while kill -0 "$panel_pid" 2>/dev/null; do
       if ! pgrep -x -U "$DESKTOP_UID" labwc >/dev/null 2>&1; then
         kill_taskbar_pid "$panel_pid" TERM || true
@@ -1161,18 +1243,20 @@ panel_watchdog() {
         fi
       fi
       now="$(date +%s)"
-      if [ $((now - started)) -gt 45 ] && [ ! -f "$heartbeat" ]; then
-        log "panel watchdog: infinity-panel heartbeat missing >45s after start (hung before first paint); restarting hung taskbar"
-        echo "infinity-panel: panel watchdog: heartbeat missing >45s after start; restarting hung taskbar" >> /tmp/infinity-desktop.log 2>/dev/null || true
+      if [ $((now - started)) -gt 120 ] && [ ! -f "$heartbeat" ]; then
+        log "panel watchdog: infinity-panel heartbeat missing >120s after start (hung before first paint); restarting hung taskbar"
+        echo "infinity-panel: panel watchdog: heartbeat missing >120s after start; restarting hung taskbar" >> /tmp/infinity-desktop.log 2>/dev/null || true
         kill_taskbar_pid "$panel_pid" TERM || true
         sleep 2
         kill_taskbar_pid "$panel_pid" KILL || true
         break
       fi
-      if [ $((now - started)) -gt 45 ] && [ -f "$heartbeat" ]; then
+      if [ $((now - started)) -gt 120 ] && [ -f "$heartbeat" ]; then
         hb_mtime="$(stat -c %Y "$heartbeat" 2>/dev/null || echo 0)"
         case "$hb_mtime" in ''|*[!0-9]*) hb_mtime=0 ;; esac
-        if [ "$hb_mtime" -gt 0 ] && [ $((now - hb_mtime)) -gt 30 ]; then
+        panel_state="$(awk '{print $3}' "/proc/${panel_pid}/stat" 2>/dev/null || echo '?')"
+        if [ "$hb_mtime" -gt 0 ] && { [ $((now - hb_mtime)) -gt 180 ] || \
+             { [ $((now - hb_mtime)) -gt 90 ] && [ "$panel_state" != "R" ]; }; }; then
           log "panel watchdog: infinity-panel heartbeat stale for $((now - hb_mtime))s; restarting hung taskbar"
           echo "infinity-panel: panel watchdog: heartbeat stale; restarting hung taskbar" >> /tmp/infinity-desktop.log 2>/dev/null || true
           kill_taskbar_pid "$panel_pid" TERM || true
