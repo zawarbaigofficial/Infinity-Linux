@@ -20,6 +20,12 @@ export XDG_SESSION_TYPE=wayland
 export MOZ_ENABLE_WAYLAND=1
 export GDK_BACKEND=wayland,x11
 export QT_QPA_PLATFORM=wayland;xcb
+export QT_WAYLAND_DISABLE_WINDOWDECORATION=1
+export ELECTRON_OZONE_PLATFORM_HINT=auto
+export SDL_VIDEODRIVER=wayland,x11
+export CLUTTER_BACKEND=wayland,x11
+export _JAVA_AWT_WM_NONREPARENTING=1
+export DESKTOP_SESSION=infinity
 export TERM=xterm-256color
 export SHELL=/bin/bash
 export BROWSER=brave-browser
@@ -374,6 +380,16 @@ prepare_labwc_config() {
          -e "s|<tap>[a-z]*</tap>|<tap>${TAP}</tap>|g" "${labwc_dir}/rc.xml" 2>/dev/null || true
   if grep -q '@[A-Z_]*@' "${labwc_dir}/rc.xml" 2>/dev/null; then
     log "warning: unresolved @PLACEHOLDER@ found in generated labwc rc.xml"
+  fi
+  # Existing installs: seed the appwatch autostart lines once.
+  autostart_file="${labwc_dir}/autostart"
+  if [ -f "$autostart_file" ] && [ ! -L "$autostart_file" ] \
+     && ! grep -q 'infinity-appwatch' "$autostart_file" 2>/dev/null; then
+    cat >> "$autostart_file" <<'APPWATCHEOF'
+if ! pgrep -f 'infinity-appwatch' >/dev/null 2>&1; then
+  infinity-appwatch >>/tmp/infinity-appwatch.log 2>&1 < /dev/null &
+fi
+APPWATCHEOF
   fi
   # One-time migration: legacy classic without the marker becomes smooth;
   # explicit writers (panel/Settings/seed) set the marker, so a later
@@ -969,6 +985,7 @@ if command -v flatpak >/dev/null 2>&1; then
       fi
     fi
 
+    flatpak override --user --env=ELECTRON_OZONE_PLATFORM_HINT=auto >/dev/null 2>&1 || true
     log "flatpak available ($(flatpak --version 2>/dev/null | head -n1))"
   ) &
 fi
@@ -1204,6 +1221,8 @@ panel_watchdog() {
     export DISPLAY
     start_compositor_cmd env "WAYLAND_DISPLAY=${wl_sock}" "DISPLAY=${DISPLAY}" \
       dbus-update-activation-environment WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP \
+      XDG_SESSION_TYPE XDG_SESSION_DESKTOP DESKTOP_SESSION GDK_BACKEND QT_QPA_PLATFORM \
+      ELECTRON_OZONE_PLATFORM_HINT MOZ_ENABLE_WAYLAND \
       XDG_DATA_DIRS PATH HOME DBUS_SESSION_BUS_ADDRESS >/tmp/dbus-activation.log 2>&1 ||
       log "warning: dbus-update-activation-environment failed"
     start_compositor_cmd env "WAYLAND_DISPLAY=${wl_sock}" "DISPLAY=${DISPLAY}" infinity-panel \
