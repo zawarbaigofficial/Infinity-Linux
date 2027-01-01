@@ -16,11 +16,21 @@ extern "C" {
 /// Home folder of the desktop user (live: /home/live, installed: /home/<name>).
 pub fn home_dir() -> String {
     let home = std::env::var("HOME").unwrap_or_default();
-    if home.is_empty() || home == "/root" {
-        "/home/live".to_string()
-    } else {
-        home
+    if !home.is_empty() && home != "/root" {
+        return home;
     }
+    // Match infinity-control: real uid's passwd home, never assume "live"
+    // (installed user != live would read a different settings.conf).
+    let uid = unsafe { libc::getuid() };
+    if let Ok(passwd) = fs::read_to_string("/etc/passwd") {
+        for line in passwd.lines() {
+            let f: Vec<&str> = line.split(':').collect();
+            if f.len() > 5 && f[2].parse::<u32>().ok() == Some(uid) && !f[5].is_empty() {
+                return f[5].to_string();
+            }
+        }
+    }
+    "/home/live".to_string()
 }
 
 pub fn config_file() -> String {
@@ -46,6 +56,18 @@ pub struct DesktopPrefs {
     pub theme_taskbar: String,
     pub theme_menus: String,
     pub start_menu_expanded: bool,
+    /// Wallpaper fit: fill|fit|stretch|center|tile (default fill).
+    pub wallpaper_fit: String,
+    /// Wallpaper dim overlay, 0..=80 percent black.
+    pub wallpaper_dim: u32,
+    /// Poster frame for live/slideshow/colour wallpaper ("" = none).
+    pub wallpaper_poster: String,
+    /// Live wallpaper frame rate, 5..=30.
+    pub wallpaper_live_fps: u32,
+    pub wallpaper_pause_battery: bool,
+    pub wallpaper_pause_fullscreen: bool,
+    /// Slideshow rotation period in minutes, 1..=1440.
+    pub wallpaper_slideshow_mins: u32,
 }
 
 impl DesktopPrefs {
@@ -109,6 +131,13 @@ impl Default for DesktopPrefs {
             theme_taskbar: "system".to_string(),
             theme_menus: "system".to_string(),
             start_menu_expanded: false,
+            wallpaper_fit: "fill".to_string(),
+            wallpaper_dim: 0,
+            wallpaper_poster: String::new(),
+            wallpaper_live_fps: 15,
+            wallpaper_pause_battery: true,
+            wallpaper_pause_fullscreen: true,
+            wallpaper_slideshow_mins: 15,
         }
     }
 }
@@ -249,6 +278,35 @@ pub fn load_prefs() -> DesktopPrefs {
         start_menu_expanded: map.get("start_menu_expanded")
             .map(|v| v == "true" || v == "1" || v == "yes")
             .unwrap_or(false),
+        wallpaper_fit: map
+            .get("wallpaper_fit")
+            .filter(|v| ["fill", "fit", "stretch", "center", "tile"].contains(&v.as_str()))
+            .cloned()
+            .unwrap_or_else(|| "fill".into()),
+        wallpaper_dim: map
+            .get("wallpaper_dim")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0)
+            .min(80),
+        wallpaper_poster: map.get("wallpaper_poster").cloned().unwrap_or_default(),
+        wallpaper_live_fps: map
+            .get("wallpaper_live_fps")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(15)
+            .clamp(5, 30),
+        wallpaper_pause_battery: map
+            .get("wallpaper_pause_battery")
+            .map(|v| v != "false")
+            .unwrap_or(true),
+        wallpaper_pause_fullscreen: map
+            .get("wallpaper_pause_fullscreen")
+            .map(|v| v != "false")
+            .unwrap_or(true),
+        wallpaper_slideshow_mins: map
+            .get("wallpaper_slideshow_mins")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(15)
+            .clamp(1, 1440),
     }
 }
 
