@@ -257,7 +257,7 @@ install_rootfs_packages() {
   chroot "${ROOTFS}" env DEBIAN_FRONTEND=noninteractive \
     apt-get -o Acquire::https::CaInfo=/etc/ssl/certs/ca-certificates.crt \
     install -y --no-install-recommends \
-    sudo ufw grim xwayland network-manager wpasupplicant dbus wl-clipboard \
+    sudo ufw grim xwayland network-manager wpasupplicant dbus wl-clipboard xclip \
     curl ca-certificates rfkill iw pciutils usbutils tzdata \
     fonts-dejavu-core \
     libpam0g libpam-runtime libpam-modules \
@@ -294,7 +294,7 @@ install_rootfs_packages() {
     libgtk-4-1 libadwaita-1-0 polkitd calamares qt6-wayland \
     squashfs-tools e2fsprogs locales smartmontools libqt6svg6 \
     qml6-module-qtquick qml6-module-qtquick-window xkb-data \
-    console-setup btrfs-progs ffmpeg; do
+    console-setup btrfs-progs xdg-utils desktop-file-utils shared-mime-info ffmpeg; do
     chroot "${ROOTFS}" env DEBIAN_FRONTEND=noninteractive \
       apt-get install -y --no-install-recommends "${pkg}" >/dev/null 2>&1 ||
       die "core package ${pkg} failed to install in ${DISTRO_SUITE}"
@@ -305,6 +305,18 @@ install_rootfs_packages() {
   chroot "${ROOTFS}" sh -c 'command -v ffmpeg >/dev/null 2>&1' ||
     die "ffmpeg binary missing from PATH in rootfs"
   log "ffmpeg in PATH: $(chroot "${ROOTFS}" ffmpeg -version 2>/dev/null | head -n1)"
+  # Filesystem helpers udisks2 shells out to / users format with. Missing
+  # one = "wrong fs type ... missing helper program" on real hardware.
+  for helper in usr/sbin/mkfs.exfat usr/sbin/exfatlabel usr/sbin/mkfs.vfat \
+      usr/sbin/fsck.vfat; do
+    [ -x "${ROOTFS}/${helper}" ] ||
+      die "filesystem helper missing from rootfs: ${helper}"
+  done
+  [ -x "${ROOTFS}/usr/sbin/mount.ntfs-3g" ] || [ -x "${ROOTFS}/usr/sbin/mount.ntfs" ] ||
+    die "filesystem helper missing from rootfs: usr/sbin/mount.ntfs-3g"
+  [ -x "${ROOTFS}/usr/libexec/udisks2/udisksd" ] ||
+    [ -x "${ROOTFS}/usr/lib/udisks2/udisksd" ] ||
+    die "filesystem helper missing from rootfs: udisksd"
   # Verify the schema GTK/libadwaita dark-mode sync depends on is present.
   chroot "${ROOTFS}" gsettings list-schemas 2>/dev/null |
     grep -qx 'org.gnome.desktop.interface' ||
@@ -323,7 +335,9 @@ install_rootfs_packages() {
     libudev1 libdrm2 \
     intel-media-va-driver libvte-2.91-0 \
     wlopm \
-    pipewire pipewire-pulse pipewire-alsa wireplumber alsa-utils bluez; do
+    pipewire pipewire-pulse pipewire-alsa wireplumber alsa-utils bluez \
+    eog evince mpv file-roller \
+    libreoffice-writer libreoffice-calc libreoffice-impress; do
     if ! chroot "${ROOTFS}" env DEBIAN_FRONTEND=noninteractive \
         apt-get install -y --no-install-recommends "${pkg}" >/dev/null 2>&1; then
       warn "optional package ${pkg} is not available in ${DISTRO_SUITE}; continuing"
@@ -563,7 +577,7 @@ install_mainline_kernel() {
     return 1
   }
 
-  local dir listing base image_deb modules_deb
+  local dir listing base image_deb modules_deb extra_deb
   dir="$(mainline_dir_for "${want}")" || {
     warn "MAINLINE_KERNEL must be a full version such as 7.3.9 (got '${want}')"
     return 1
@@ -583,6 +597,10 @@ install_mainline_kernel() {
     grep -oE 'linux-image-unsigned-[0-9][A-Za-z0-9._~+-]*_amd64\.deb' | head -n1)"
   modules_deb="$(printf '%s\n' "${listing}" |
     grep -oE 'linux-modules-[0-9][A-Za-z0-9._~+-]*_amd64\.deb' | head -n1)"
+  # Optional: older mainline dirs split fs drivers (ntfs3/exfat) into
+  # linux-modules-extra; newer Ubuntu merged it into linux-modules.
+  extra_deb="$(printf '%s\n' "${listing}" |
+    grep -oE 'linux-modules-extra-[0-9][A-Za-z0-9._~+-]*_amd64\.deb' | head -n1 || true)"
   if [ -z "${image_deb}" ] || [ -z "${modules_deb}" ]; then
     warn "no kernel .deb in ${base}"
     return 1
@@ -591,7 +609,7 @@ install_mainline_kernel() {
   local debs="${BUILD_DIR}/kernel-debs" name
   mkdir -p "${debs}"
   log "downloading the Ubuntu mainline kernel ${dir}"
-  for name in "${image_deb}" "${modules_deb}"; do
+  for name in "${image_deb}" "${modules_deb}" ${extra_deb:+"${extra_deb}"}; do
     if [ ! -f "${debs}/${name}" ]; then
       curl --proto "=https" --proto-redir "=https" -fL --retry 3 --retry-delay 2 -o "${debs}/${name}" \
         "${base}/${name}" || { warn "download failed: ${name}"; return 1; }
@@ -604,7 +622,7 @@ install_mainline_kernel() {
   local checksums
   checksums="$(curl --proto "=https" --proto-redir "=https" -fsSL "${base}/CHECKSUMS" 2>/dev/null || true)"
   if [ -n "${checksums}" ]; then
-    for name in "${image_deb}" "${modules_deb}"; do
+    for name in "${image_deb}" "${modules_deb}" ${extra_deb:+"${extra_deb}"}; do
       local want
       # CHECKSUMS lists a SHA-1 section before SHA-256; only accept a
       # 64-hex-digit digest so the SHA-1 entry is never picked by mistake.
@@ -623,7 +641,7 @@ install_mainline_kernel() {
     warn "no CHECKSUMS file next to the mainline kernel; cannot verify downloads"
   fi
 
-  for name in "${image_deb}" "${modules_deb}"; do
+  for name in "${image_deb}" "${modules_deb}" ${extra_deb:+"${extra_deb}"}; do
     dpkg-deb -x "${debs}/${name}" "${ROOTFS}" || {
       warn "cannot unpack ${name}"
       return 1
@@ -646,7 +664,19 @@ install_mainline_kernel() {
     return 1
   }
   version="$(ls -1 "${modroot}" | head -n1)"
-  depmod -b "${ROOTFS}" "${version}" 2>/dev/null || warn "depmod failed for ${version}"
+  depmod -b "${ROOTFS}" "${version}" || die "depmod failed for ${version}"
+  for mod in exfat vfat; do
+    modprobe -d "${ROOTFS}" -S "${version}" --show-depends "${mod}" >/dev/null 2>&1 ||
+      grep -qx "kernel/fs/${mod}/${mod}.ko" \
+        "${modroot}/${version}/modules.builtin" 2>/dev/null ||
+      die "kernel module ${mod} missing (linux-modules-extra not fetched?)"
+  done
+  # Kernel >=7.1 may rename ntfs3 to ntfs; accept either, die on neither.
+  modprobe -d "${ROOTFS}" -S "${version}" --show-depends ntfs3 >/dev/null 2>&1 ||
+    modprobe -d "${ROOTFS}" -S "${version}" --show-depends ntfs >/dev/null 2>&1 ||
+    grep -qxE 'kernel/fs/(ntfs3/ntfs3|ntfs/ntfs)\.ko' \
+      "${modroot}/${version}/modules.builtin" 2>/dev/null ||
+    die "kernel module ntfs3/ntfs missing (linux-modules-extra not fetched?)"
   log "mainline kernel ${version} is in the rootfs (${modroot#${ROOTFS}})"
   return 0
 }
@@ -879,10 +909,12 @@ EOF
 
   local home="${ROOTFS}/home/live"
   mkdir -p "${home}/.config/labwc" "${home}/.config/infinity-desktop" \
-    "${home}/.local/share/Trash/files" "${home}/.local/share/Trash/info" \
+    "${home}/.cache" "${home}/.local/share/Trash/files" \
+    "${home}/.local/share/Trash/info" \
     "${home}/Desktop" "${home}/Documents" "${home}/Downloads" \
     "${home}/Music" "${home}/Pictures" "${home}/Public" \
     "${home}/Templates" "${home}/Videos"
+  chmod 0700 "${home}/.cache"
 
   touch "${home}/Templates/Text Document.txt"
   printf '# Markdown Document\n\n' > "${home}/Templates/Markdown Document.md"
@@ -919,6 +951,39 @@ alias grep='grep --color=auto'
 alias ll='ls -lah --color=auto'
 alias la='ls -A --color=auto'
 alias ip='ip -color=auto'
+# User PATH folders from Settings > PATH / Environment
+# (~/.config/infinity-desktop/paths.txt), appended after system folders so
+# system tools (ffmpeg, ...) cannot be shadowed. Mirrors apply_user_paths()
+# in infinity-session.sh for login shells, which the desktop session is not.
+if [ -n "${HOME:-}" ] && [ -f "$HOME/.config/infinity-desktop/paths.txt" ] \
+   && [ ! -L "$HOME/.config/infinity-desktop/paths.txt" ]; then
+  _inf_paths=""
+  _inf_count=0
+  while IFS= read -r _inf_line || [ -n "$_inf_line" ]; do
+    _inf_line=$(printf '%s' "$_inf_line" | tr -d '\r')
+    _inf_count=$((_inf_count + 1))
+    [ "$_inf_count" -gt 32 ] && break
+    case "$_inf_line" in
+      ''|'#'*) continue ;;
+      /*) ;;
+      *) continue ;;
+    esac
+    case "$_inf_line" in
+      *:*|*[[:space:]]*|*..*) continue ;;
+    esac
+    [ "${#_inf_line}" -gt 255 ] && continue
+    [ -d "$_inf_line" ] || continue
+    case ":$PATH:$_inf_paths:" in
+      *":$_inf_line:"*) continue ;;
+    esac
+    _inf_paths="${_inf_paths:+$_inf_paths:}$_inf_line"
+  done < "$HOME/.config/infinity-desktop/paths.txt"
+  if [ -n "$_inf_paths" ]; then
+    PATH="$PATH:$_inf_paths"
+    export PATH
+  fi
+  unset _inf_paths _inf_count _inf_line
+fi
 SHELLEOF
   chmod 0644 "${ROOTFS}/etc/profile.d/infinity-shell.sh"
   cat > "${home}/.bashrc" <<'BASHEOF'
@@ -956,6 +1021,7 @@ settings_sidebar_compact=false
 timezone=Etc/UTC
 language=en_US.UTF-8
 taskbar_style=smooth
+taskbar_style_migrated=1
 keyboard_layout=us
 cursor_size=24
 natural_scroll=false
@@ -1018,6 +1084,19 @@ polkit.addRule(function(action, subject) {
     }
 });
 MOUNTEOF
+  mkdir -p "${ROOTFS}/etc/udisks2"
+  cat > "${ROOTFS}/etc/udisks2/mount_options.conf" <<'UDISKSEOF'
+[defaults]
+ntfs_drivers=ntfs,ntfs3
+ntfs:ntfs_defaults=uid=$UID,gid=$GID,windows_names
+ntfs:ntfs_allow=uid=$UID,gid=$GID,umask,dmask,fmask,locale,norecover,ignore_case,windows_names,compression,nocompression,big_writes
+ntfs:ntfs3_defaults=uid=$UID,gid=$GID,windows_names
+ntfs:ntfs3_allow=uid=$UID,gid=$GID,umask,dmask,fmask,iocharset,discard,nodiscard,sparse,nosparse,hidden,nohidden,sys_immutable,nosys_immutable,showmeta,noshowmeta,prealloc,noprealloc,hide_dot_files,nohide_dot_files,windows_names,nocase,case
+exfat_defaults=uid=$UID,gid=$GID,iocharset=utf8,errors=remount-ro
+exfat_allow=uid=$UID,gid=$GID,umask,dmask,fmask,allow_utime,iocharset,errors,discard,keep_last_dots,sys_tz,time_offset,zero_size_dir,namecase,codepage
+vfat_defaults=uid=$UID,gid=$GID,shortname=mixed,utf8=1,showexec,flush
+vfat_allow=uid=$UID,gid=$GID,flush,utf8,shortname,umask,dmask,fmask,codepage,iocharset,usefree,showexec
+UDISKSEOF
 
   # Default timezone files; Infinity Settings updates both.
   ln -sf /usr/share/zoneinfo/Etc/UTC "${ROOTFS}/etc/localtime"
@@ -1063,20 +1142,83 @@ NMEOF
 [Default Applications]
 x-scheme-handler/http=brave-browser.desktop
 x-scheme-handler/https=brave-browser.desktop
+text/html=brave-browser.desktop
+application/xhtml+xml=brave-browser.desktop
 inode/directory=infinity-file-manager.desktop
 x-scheme-handler/file=infinity-file-manager.desktop
 text/plain=infinity-notepad.desktop
 text/markdown=infinity-notepad.desktop
 text/css=infinity-notepad.desktop
 text/javascript=infinity-notepad.desktop
+application/javascript=infinity-notepad.desktop
 text/xml=infinity-notepad.desktop
+application/xml=infinity-notepad.desktop
 text/x-python=infinity-notepad.desktop
 text/x-shellscript=infinity-notepad.desktop
+application/x-shellscript=infinity-notepad.desktop
 text/x-rust=infinity-notepad.desktop
 text/x-csrc=infinity-notepad.desktop
+text/x-chdr=infinity-notepad.desktop
+text/x-c++src=infinity-notepad.desktop
+text/x-java=infinity-notepad.desktop
+text/x-go=infinity-notepad.desktop
+text/x-ruby=infinity-notepad.desktop
+text/x-perl=infinity-notepad.desktop
+text/x-php=infinity-notepad.desktop
+text/x-lua=infinity-notepad.desktop
+text/yaml=infinity-notepad.desktop
+application/x-yaml=infinity-notepad.desktop
+text/csv=libreoffice-calc.desktop;infinity-notepad.desktop
 application/json=infinity-notepad.desktop
-application/xml=infinity-notepad.desktop
 application/toml=infinity-notepad.desktop
+application/x-zerosize=infinity-notepad.desktop
+image/png=org.gnome.eog.desktop;infinity-file-manager.desktop
+image/jpeg=org.gnome.eog.desktop;infinity-file-manager.desktop
+image/gif=org.gnome.eog.desktop;infinity-file-manager.desktop
+image/webp=org.gnome.eog.desktop;infinity-file-manager.desktop
+image/bmp=org.gnome.eog.desktop;infinity-file-manager.desktop
+image/svg+xml=org.gnome.eog.desktop;infinity-file-manager.desktop
+image/tiff=org.gnome.eog.desktop;infinity-file-manager.desktop
+image/x-icon=org.gnome.eog.desktop;infinity-file-manager.desktop
+application/pdf=org.gnome.Evince.desktop;brave-browser.desktop
+audio/mpeg=mpv.desktop;vlc.desktop
+audio/ogg=mpv.desktop;vlc.desktop
+audio/wav=mpv.desktop;vlc.desktop
+audio/flac=mpv.desktop;vlc.desktop
+audio/mp4=mpv.desktop;vlc.desktop
+audio/x-m4a=mpv.desktop;vlc.desktop
+video/mp4=mpv.desktop;vlc.desktop
+video/webm=mpv.desktop;vlc.desktop
+video/x-matroska=mpv.desktop;vlc.desktop
+video/quicktime=mpv.desktop;vlc.desktop
+video/x-msvideo=mpv.desktop;vlc.desktop
+application/zip=org.gnome.FileRoller.desktop;infinity-file-manager.desktop
+application/x-tar=org.gnome.FileRoller.desktop;infinity-file-manager.desktop
+application/gzip=org.gnome.FileRoller.desktop;infinity-file-manager.desktop
+application/x-xz=org.gnome.FileRoller.desktop;infinity-file-manager.desktop
+application/x-zstd=org.gnome.FileRoller.desktop;infinity-file-manager.desktop
+application/x-7z-compressed=org.gnome.FileRoller.desktop;infinity-file-manager.desktop
+application/x-rar=org.gnome.FileRoller.desktop;infinity-file-manager.desktop
+application/vnd.oasis.opendocument.text=libreoffice-writer.desktop;infinity-notepad.desktop
+application/msword=libreoffice-writer.desktop;infinity-notepad.desktop
+application/vnd.openxmlformats-officedocument.wordprocessingml.document=libreoffice-writer.desktop;infinity-notepad.desktop
+application/vnd.oasis.opendocument.spreadsheet=libreoffice-calc.desktop;infinity-notepad.desktop
+application/vnd.ms-excel=libreoffice-calc.desktop;infinity-notepad.desktop
+application/vnd.openxmlformats-officedocument.spreadsheetml.sheet=libreoffice-calc.desktop;infinity-notepad.desktop
+application/vnd.oasis.opendocument.presentation=libreoffice-impress.desktop;infinity-notepad.desktop
+application/vnd.ms-powerpoint=libreoffice-impress.desktop;infinity-notepad.desktop
+application/vnd.openxmlformats-officedocument.presentationml.presentation=libreoffice-impress.desktop;infinity-notepad.desktop
+[Added Associations]
+text/plain=infinity-notepad.desktop;
+application/x-zerosize=infinity-notepad.desktop;
+text/html=brave-browser.desktop;
+x-scheme-handler/http=brave-browser.desktop;
+x-scheme-handler/https=brave-browser.desktop;
+inode/directory=infinity-file-manager.desktop;
+image/png=org.gnome.eog.desktop;
+application/pdf=org.gnome.Evince.desktop;
+video/mp4=mpv.desktop;
+application/zip=org.gnome.FileRoller.desktop;
 MIMEEOF
   done
   # labwc runs autostart with WAYLAND_DISPLAY set, so GUI apps start only
@@ -1112,7 +1254,19 @@ Type=Application
 EOF
   write_desktop_entry "Infinity Terminal" "Integrated multi-tab terminal" "infinity-terminal" "infinity-terminal"
   write_desktop_entry "Infinity File Manager" "File manager" "infinity-file-manager %U" "infinity-file-manager"
-  write_desktop_entry "Brave Browser" "Web browser" "brave-browser %U" "brave-browser"
+  # Do not clobber apt Brave's entry (MimeType/StartupWMClass); only write
+  # a fallback if the package entry is somehow absent.
+  if [ ! -f "${ROOTFS}/usr/share/applications/brave-browser.desktop" ]; then
+    write_desktop_entry "Brave Browser" "Web browser" "brave-browser %U" "brave-browser"
+  fi
+  grep -q '^MimeType=' "${ROOTFS}/usr/share/applications/brave-browser.desktop" ||
+    printf 'MimeType=text/html;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/https;\nStartupWMClass=brave-browser\n' \
+      >> "${ROOTFS}/usr/share/applications/brave-browser.desktop"
+  # Calamares' own "Install System" entry must not duplicate Install Infinity OS.
+  for f in calamares.desktop calamares-launcher.desktop; do
+    p="${ROOTFS}/usr/share/applications/$f"
+    [ -f "$p" ] && ! grep -q '^NoDisplay=' "$p" && printf 'NoDisplay=true\n' >> "$p"
+  done
   write_desktop_entry "Infinity Task Manager" "Task manager and performance monitor" "infinity-task-manager" "infinity-task-manager"
   write_desktop_entry "Settings" "System, display, network and privacy settings" "infinity-settings" "infinity-settings"
   write_desktop_entry "Clipboard" "Clipboard history, images and files (Win+V)" "infinity-clipboard" "infinity-clipboard"
@@ -1130,6 +1284,51 @@ EOF
   </g>
 </svg>
 SVGEOF
+  cat > "${ROOTFS}/usr/share/icons/hicolor/scalable/apps/infinity-clipboard.svg" <<'SVGEOF'
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <rect x="12" y="12" width="232" height="232" rx="52" fill="#08331b" stroke="#4dff7c" stroke-width="8"/>
+  <g stroke="#4dff7c" stroke-width="14" stroke-linecap="round" fill="none">
+    <rect x="72" y="56" width="112" height="152" rx="16"/>
+    <rect x="104" y="40" width="48" height="32" rx="10" fill="#08331b"/>
+    <path d="M96 112 h64 M96 144 h64 M96 176 h40"/>
+  </g>
+</svg>
+SVGEOF
+  cat > "${ROOTFS}/usr/share/icons/hicolor/scalable/apps/infinity-passwords.svg" <<'SVGEOF'
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <rect x="12" y="12" width="232" height="232" rx="52" fill="#08331b" stroke="#4dff7c" stroke-width="8"/>
+  <g stroke="#4dff7c" stroke-width="16" stroke-linecap="round" fill="none">
+    <circle cx="96" cy="128" r="44"/>
+    <path d="M128 96 L208 32"/>
+    <path d="M176 56 l24 24 M196 40 l20 20"/>
+  </g>
+</svg>
+SVGEOF
+  cat > "${ROOTFS}/usr/share/icons/hicolor/scalable/apps/infinity-screenshot.svg" <<'SVGEOF'
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <rect x="12" y="12" width="232" height="232" rx="52" fill="#08331b" stroke="#4dff7c" stroke-width="8"/>
+  <g stroke="#4dff7c" stroke-width="14" stroke-linecap="round" fill="none">
+    <rect x="48" y="80" width="160" height="112" rx="18"/>
+    <path d="M96 80 l16-24 h32 l16 24"/>
+    <circle cx="128" cy="136" r="30"/>
+  </g>
+</svg>
+SVGEOF
+  # Icon loader is PNG-only: rasterize when a rasterizer is on the build
+  # host (SVG still covers GTK/labwc; vector glyphs cover Start otherwise).
+  for icon in infinity-installer infinity-clipboard infinity-passwords infinity-screenshot; do
+    svg="${ROOTFS}/usr/share/icons/hicolor/scalable/apps/${icon}.svg"
+    [ -f "$svg" ] || continue
+    for size in 48 64 128 256; do
+      mkdir -p "${ROOTFS}/usr/share/icons/hicolor/${size}x${size}/apps"
+      png="${ROOTFS}/usr/share/icons/hicolor/${size}x${size}/apps/${icon}.png"
+      if command -v rsvg-convert >/dev/null 2>&1; then
+        rsvg-convert -w "$size" -h "$size" "$svg" -o "$png" || true
+      elif command -v inkscape >/dev/null 2>&1; then
+        inkscape --export-type=png --export-filename="$png" -w "$size" -h "$size" "$svg" || true
+      fi
+    done
+  done
   sed -i 's/^Categories=.*/Categories=System;Settings;/' \
     "${ROOTFS}/usr/share/applications/infinity-installer.desktop"
   # GNOME Software (Ubuntu's Software center) is installed by APT and ships its
@@ -1151,6 +1350,11 @@ Categories=System;FileTools;FileManager;
 EOF
   sed -i 's/^Categories=.*/Categories=Network;WebBrowser;/' \
     "${ROOTFS}/usr/share/applications/brave-browser.desktop"
+  # Final caches after every entry above is written, so mimeinfo.cache
+  # claims match the defaults in mimeapps.list.
+  update-desktop-database "${ROOTFS}/usr/share/applications" >/dev/null 2>&1 || true
+  [ -x /usr/bin/gtk-update-icon-cache ] &&
+    gtk-update-icon-cache -f -t "${ROOTFS}/usr/share/icons/hicolor" >/dev/null 2>&1 || true
 }
 
 write_desktop_entry() {
@@ -1382,7 +1586,7 @@ Icon=infinity-notepad
 Terminal=false
 Categories=Utility;TextEditor;Development;
 Keywords=editor;text;code;notepad;infinity;
-MimeType=text/plain;text/markdown;text/html;text/css;text/xml;text/javascript;text/x-csrc;text/x-chdr;text/x-c++src;text/x-c++hdr;text/x-java;text/x-python;text/x-rust;text/x-go;text/x-shellscript;text/x-makefile;text/x-ruby;text/x-perl;text/x-php;text/x-lua;text/x-yaml;application/json;application/xml;application/javascript;application/x-yaml;application/toml;application/x-shellscript;
+MimeType=text/plain;text/markdown;text/css;text/xml;text/javascript;text/x-csrc;text/x-chdr;text/x-c++src;text/x-c++hdr;text/x-java;text/x-python;text/x-rust;text/x-go;text/x-shellscript;text/x-makefile;text/x-ruby;text/x-perl;text/x-php;text/x-lua;text/x-yaml;application/json;application/xml;application/javascript;application/x-yaml;application/toml;application/x-shellscript;
 StartupWMClass=infinity-notepad
 StartupNotify=true
 EOF
@@ -1612,9 +1816,9 @@ build_initramfs() {
   done
 
   local wanted=(squashfs overlay loop zram lz4 zstd sd_mod sr_mod cdrom isofs \
-    udf nls_base nls_cp437 nls_iso8859-1 nls_utf8 nls_cp850 usb-storage uas xhci-hcd \
+    udf nls_base nls_cp437 nls_iso8859-1 nls_utf8 nls_cp850 usb-storage uas fbcon efifb sysfb xhci-hcd \
     xhci-pci ehci-hcd ehci-pci ahci nvme nvme-core virtio_blk virtio_pci \
-    virtio_scsi virtio ext4 jbd2 mbcache vfat fat exfat usbhid hid hid-generic \
+    virtio_scsi virtio ext4 jbd2 mbcache vfat fat exfat ntfs3 usbhid hid hid-generic \
     drm drm_kms_helper serio i8042 atkbd psmouse evdev hid_multitouch \
     i2c-hid i2c-hid-acpi i915 simpledrm virtio-gpu bochs)
   local list="${BUILD_DIR}/initramfs-modules.txt"
@@ -1659,6 +1863,7 @@ build_initramfs() {
   install -Dm0755 "${RUST_DIR}/boot/initramfs-init.sh" "${INITRAMFS_DIR}/init"
   # Install Infinity boot splash animator into initramfs
   install -Dm0755 "${RUST_DIR}/boot/infinity-splash.sh" "${INITRAMFS_DIR}/bin/infinity-splash"
+  [ -x "${INITRAMFS_DIR}/bin/infinity-splash" ] || die "failed to install infinity-splash"
 
   mkdir -p "${ISO_ROOT}/boot"
   ( cd "${INITRAMFS_DIR}" && find . -print0 | cpio --null -o --format=newc --quiet | gzip -1 ) \
@@ -1731,9 +1936,19 @@ install_calamares_config() {
   if grep -rnI '@@' "${dest}/"; then
     die "Unsubstituted @@ placeholders remain under ${dest}"
   fi
-  for conf in shellprocess-infinity-root-check.conf shellprocess-infinity-setup.conf shellprocess-infinity-final.conf; do
+  for conf in shellprocess-infinity-root-check.conf shellprocess-infinity-setup.conf shellprocess-infinity-final.conf shellprocess-infinity-umount.conf; do
     grep -Fq "'\${ROOT}'" "${dest}/modules/${conf}" || die "${conf} does not contain quoted '\${ROOT}'"
   done
+  [ -x "${dest}/scripts/infinity-umount.sh" ] || die "infinity-umount.sh is missing or not executable"
+  # Stock umount must not run after infinity-umount (double-unmount), and
+  # infinity-umount must be the last exec step, after bootloader.
+  if grep -qE '^[[:space:]]*- umount$' "${dest}/settings.conf"; then
+    die "settings.conf still contains stock umount; infinity-umount replaces it"
+  fi
+  ln_boot=$(grep -n '^[[:space:]]*- bootloader$' "${dest}/settings.conf" | cut -d: -f1 || true)
+  ln_umount=$(grep -n '^[[:space:]]*- shellprocess@infinity-umount$' "${dest}/settings.conf" | cut -d: -f1 || true)
+  [ -n "${ln_boot}" ] && [ -n "${ln_umount}" ] && [ "${ln_boot}" -lt "${ln_umount}" ] ||
+    die "settings.conf exec order invalid: expected bootloader < shellprocess@infinity-umount"
 
   ln_mount=$(grep -n '^[[:space:]]*- mount$' "${dest}/settings.conf" | cut -d: -f1 || true)
   ln_check=$(grep -n '^[[:space:]]*- shellprocess@infinity-root-check$' "${dest}/settings.conf" | cut -d: -f1 || true)
@@ -1787,6 +2002,10 @@ build_iso() {
   # old format and fail with "config file contains no valid entries".
   cp "${RUST_DIR}/boot/limine.conf" "${ISO_ROOT}/boot/limine/limine.conf"
   cp "${RUST_DIR}/boot/limine.conf" "${ISO_ROOT}/EFI/BOOT/limine.conf"
+  [ -f "${RUST_DIR}/crates/infinity-desktop/assets/wallpapers/bloom.png" ] ||
+    die "boot wallpaper asset missing (wallpapers/bloom.png)"
+  install -Dm0644 "${RUST_DIR}/crates/infinity-desktop/assets/wallpapers/bloom.png" \
+    "${ISO_ROOT}/boot/infinity-boot.png"
   cp "${LIMINE_DIR}/limine-bios.sys" "${ISO_ROOT}/boot/limine/"
   cp "${LIMINE_DIR}/limine-bios-cd.bin" "${ISO_ROOT}/boot/limine/"
   cp "${LIMINE_DIR}/limine-uefi-cd.bin" "${ISO_ROOT}/boot/limine/"
