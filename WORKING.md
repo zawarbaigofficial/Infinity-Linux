@@ -115,6 +115,15 @@ Rules:
 
 ## Work log
 
+### 2027-01-01 — Hardware-fix integration F (Ctrl+Alt+T, wallpaper, clipboard, new software)
+- **Agent:** Integrator F (slice F1/F2 patches, mechanical apply)
+- **Commit:** `pending`
+- **Changed:** Ctrl+Alt+T terminal keybind; wallpaper rework (Browse picker + drag-drop, ffmpeg-normalised pictures incl. webp/avif/heic/EXIF, live video/animated wallpaper with fps + battery/fullscreen pause + poster lock fallback, slideshow folder, solid colour, fit modes, dim, mtime cache, atomic/merge-fresh settings writes, passwd HOME fallback); clipboard daemon event-driven (wl-paste --watch + --capture-once, polling fallback) with non-consuming skip + dedup (password no longer leaks into Win+V), wl-copy --sensitive + working 30s auto-clear, charset type + both skip hashes; terminal wl-copy persistence + primary, 2s paste timeout, bracketed paste (egui_term + context menu); new-software discovery (augmented TryExec/Exec validation, lossy/BOM .desktop read, SVG icons via rsvg-convert + correct roots + invalidate on change, panel cache refresh, Settings Apps scanner parity + gio launch, portal config + xdg-desktop-portal-gtk/xsel/librsvg2-bin/inotify-tools, libfuse2t64 optional, Electron/SDL/Clutter/Java env + dbus activation env + flatpak override, profile.d user/flatpak PATH + hash -r, apt cache hook, infinity-appwatch AppImage entries + XDG autostart).
+- **Files:** `build-live-iso.sh`, `docs/DESKTOP-CUSTOMIZATION.md`, `rust-os/desktop/labwc/rc.xml`, `rust-os/desktop/infinity-session.sh`, `rust-os/desktop/infinity-appwatch.sh` (new), `rust-os/crates/infinity-desktop/Cargo.toml`, `rust-os/crates/infinity-desktop/src/{main.rs,system.rs,icons.rs,apps.rs,clipboard.rs,terminal.rs}`, `rust-os/crates/infinity-desktop/src/bin/{infinity-lock.rs,infinity-clipboard.rs,infinity-passwords.rs,infinity-panel.rs}`, `rust-os/crates/infinity-control/src/{lib.rs,settings.rs}`, `rust-os/crates/egui_term/src/view.rs`, `WORKING.md`
+- **Checked:** Exact-anchor plain-text edits only (every anchor matched expected count); static review of borrows/imports/callers. Nothing run or built, per integrator instruction.
+- **Not checked:** cargo build/test, sh -n, ISO build, QEMU/hardware (Ctrl+Alt+T, live wallpaper CPU/pause, wl-paste --watch data-control, portal chooser, AppImage/autostart, libfuse2t64 name).
+- **Next:** Compile (infinity-desktop + infinity-control + egui_term), fix any errors, ISO build, QEMU/hardware verification per slice F1 §5 / F2 checklist. F1 §4 unit tests not added.
+
 ### 2027-01-01 — Hardware-fix integration 2 (OS shell/build/installer, slices A-E)
 - **Agent:** Integrator 2 (free-model slice patches A-E, mechanical apply)
 - **Commit:** `pending`
