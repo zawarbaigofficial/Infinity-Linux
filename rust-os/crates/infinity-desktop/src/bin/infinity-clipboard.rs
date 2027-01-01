@@ -476,6 +476,10 @@ fn load_image_bytes(bytes: &[u8]) -> Option<ColorImage> {
 
 fn main() -> Result<(), eframe::Error> {
     let args: Vec<String> = env::args().collect();
+    if args.iter().any(|arg| arg == "--capture-once") {
+        clipboard::capture_once();
+        return Ok(());
+    }
     if args.iter().any(|arg| arg == "--daemon") {
         clipboard::daemon();
         return Ok(());
