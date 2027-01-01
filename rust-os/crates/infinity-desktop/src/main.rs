@@ -867,7 +867,9 @@ impl DesktopApp {
                 let r = Rect::from_center_size(rect.center(), img.min(rect.size()));
                 painter.image(tex.id(), r, uv_full(), Color32::WHITE);
             }
-            _ => painter.image(tex.id(), rect, uv_full(), Color32::WHITE),
+            _ => {
+                painter.image(tex.id(), rect, uv_full(), Color32::WHITE);
+            }
         }
         true
     }
