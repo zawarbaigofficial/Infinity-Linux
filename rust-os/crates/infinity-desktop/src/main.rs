@@ -271,7 +271,7 @@ fn default_items() -> Vec<DeskItem> {
         let slug = app_slug(*id).to_string();
         if !order.contains(&slug) { order.push(slug); }
     }
-    let left=20.0; let top=24.0; let cell_w=116.0; let cell_h=120.0; let rows=5; let size=54.0;
+    let left=28.0; let top=24.0; let cell_w=116.0; let cell_h=120.0; let rows=5; let size=54.0;
     for (i, slug) in order.into_iter().enumerate() { let x = left + (i / rows) as f32 * cell_w; let y = top + (i % rows) as f32 * cell_h; items.push(DeskItem { key: slug, x, y, size }); }
     items
 }
@@ -306,7 +306,7 @@ fn item_rect(item: &DeskItem) -> Rect {
 }
 
 fn free_slot(items: &[DeskItem], screen: Rect) -> Pos2 {
-    let left = 20.0;
+    let left = 28.0;
     let top = 24.0;
     let cell_w = 116.0;
     let cell_h = 120.0;
@@ -1132,9 +1132,12 @@ impl DesktopApp {
         let w = 96.0f32.max(item.size + 44.0);
         let h = item.size + 62.0; // icon + gap + 2 label lines, no spill
 
-        let max_x = (screen.right() - w).max(0.0);
+        // Keep the whole cell (and its centered label) off the screen edge:
+        // persisted/dragged items at x=0 clipped left-column labels.
+        let min_x = screen.min.x + 8.0;
+        let max_x = (screen.right() - w).max(min_x);
         let max_y = (screen.bottom() - taskbar_h - h).max(0.0);
-        let draw_x = item.x.clamp(0.0, max_x);
+        let draw_x = item.x.clamp(min_x, max_x);
         let draw_y = item.y.clamp(0.0, max_y);
 
         let rect = Rect::from_min_size(Pos2::new(draw_x, draw_y), Vec2::new(w, h));
@@ -1144,7 +1147,7 @@ impl DesktopApp {
                 if let Some(pos) = ctx.input(|i| i.pointer.latest_pos()) {
                     let raw_x = pos.x - offset.x;
                     let raw_y = pos.y - offset.y;
-                    let cx = raw_x.clamp(0.0, max_x);
+                    let cx = raw_x.clamp(min_x, max_x);
                     let cy = raw_y.clamp(0.0, max_y);
                     if let Some(it) = self.items.iter_mut().find(|i| i.key == item.key) {
                         it.x = snap_to_pixel(cx, ppp);
@@ -1273,7 +1276,17 @@ impl DesktopApp {
         job.wrap.overflow_character = Some('…');
         let galley = ui.fonts(|f| f.layout_job(job));
 
-        let text_x = snap_to_pixel(rect.center().x - galley.rect.width() / 2.0, ppp);
+        // Centered LayoutJob rows are offset within wrap.max_width and
+        // painter.galley() adds those offsets, so anchor by the galley's
+        // bounding box (subtract galley.rect.min.x); omitting it double-
+        // shifts the label left when a centered row overflows, clipping
+        // leading characters at the screen edge. Clamp the bounding box
+        // inside the screen as a final guard.
+        let desired_left = rect.center().x - galley.rect.width() / 2.0;
+        let min_left = screen.min.x + 4.0;
+        let max_left = (screen.max.x - 4.0 - galley.rect.width()).max(min_left);
+        let clamped_left = desired_left.clamp(min_left, max_left);
+        let text_x = snap_to_pixel(clamped_left - galley.rect.min.x, ppp);
         let text_y = snap_to_pixel(icon_top_y + icon_sz + 6.0, ppp);
         let text_pos = Pos2::new(text_x, text_y);
 
