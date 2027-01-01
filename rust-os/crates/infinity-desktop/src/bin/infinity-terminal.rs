@@ -17,6 +17,9 @@ struct TerminalApp {
 
 impl TerminalApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        // Header icon is egui::Image::from_bytes; without loaders egui
+        // paints the broken-image warning triangle (hardware shot).
+        egui_extras::install_image_loaders(&cc.egui_ctx);
         theme::apply(&cc.egui_ctx);
         // Use the same display scale as the desktop and Settings apps.
         let prefs = infinity_desktop::system::load_prefs();
