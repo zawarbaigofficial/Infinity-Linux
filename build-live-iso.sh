@@ -257,7 +257,8 @@ install_rootfs_packages() {
   chroot "${ROOTFS}" env DEBIAN_FRONTEND=noninteractive \
     apt-get -o Acquire::https::CaInfo=/etc/ssl/certs/ca-certificates.crt \
     install -y --no-install-recommends \
-    sudo ufw grim xwayland network-manager wpasupplicant dbus wl-clipboard xclip \
+    sudo ufw grim xwayland network-manager wpasupplicant dbus wl-clipboard xclip xsel \
+    xdg-desktop-portal-gtk librsvg2-bin inotify-tools \
     curl ca-certificates rfkill iw pciutils usbutils tzdata \
     fonts-dejavu-core \
     libpam0g libpam-runtime libpam-modules \
@@ -336,7 +337,7 @@ install_rootfs_packages() {
     intel-media-va-driver libvte-2.91-0 \
     wlopm \
     pipewire pipewire-pulse pipewire-alsa wireplumber alsa-utils bluez \
-    eog evince mpv file-roller \
+    eog evince mpv file-roller libfuse2t64 \
     libreoffice-writer libreoffice-calc libreoffice-impress; do
     if ! chroot "${ROOTFS}" env DEBIAN_FRONTEND=noninteractive \
         apt-get install -y --no-install-recommends "${pkg}" >/dev/null 2>&1; then
@@ -984,6 +985,17 @@ if [ -n "${HOME:-}" ] && [ -f "$HOME/.config/infinity-desktop/paths.txt" ] \
   fi
   unset _inf_paths _inf_count _inf_line
 fi
+# New installs appear in running shells: user/flatpak bins (appended, so
+# system tools stay unshadowable) + bash hash refresh each prompt.
+case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) PATH="$PATH:$HOME/.local/bin" ;; esac
+case ":$PATH:" in *":/var/lib/flatpak/exports/bin:"*) ;; *) PATH="$PATH:/var/lib/flatpak/exports/bin:$HOME/.local/share/flatpak/exports/bin" ;; esac
+export PATH
+if [ -n "${BASH_VERSION:-}" ]; then
+  case "${PROMPT_COMMAND:-}" in
+    *'hash -r'*) ;;
+    *) PROMPT_COMMAND="hash -r${PROMPT_COMMAND:+;$PROMPT_COMMAND}" ;;
+  esac
+fi
 SHELLEOF
   chmod 0644 "${ROOTFS}/etc/profile.d/infinity-shell.sh"
   cat > "${home}/.bashrc" <<'BASHEOF'
@@ -1135,6 +1147,25 @@ NMEOF
   # (All Infinity NM settings live in the conf.d drop-in above; the
   # package-owned NetworkManager.conf is never overwritten.)
 
+  # Portal backend selection: XDG_CURRENT_DESKTOP=Infinity:labwc matches no
+  # backend UseIn= list, so name them explicitly (gtk file chooser/open-uri,
+  # wlr screenshot/screencast) or sandboxed apps lose those portals.
+  mkdir -p "${ROOTFS}/etc/xdg/xdg-desktop-portal"
+  cat > "${ROOTFS}/etc/xdg/xdg-desktop-portal/infinity-portals.conf" <<'PORTALEOF'
+[preferred]
+default=gtk;wlr
+org.freedesktop.impl.portal.Screenshot=wlr
+org.freedesktop.impl.portal.ScreenCast=wlr
+org.freedesktop.impl.portal.RemoteDesktop=wlr
+org.freedesktop.impl.portal.FileChooser=gtk
+org.freedesktop.impl.portal.OpenURI=gtk
+PORTALEOF
+  # Belt-and-braces cache refresh after apt/dpkg installs (dpkg triggers
+  # normally do this; the hook covers trigger-less manual installs).
+  mkdir -p "${ROOTFS}/etc/apt/apt.conf.d"
+  cat > "${ROOTFS}/etc/apt/apt.conf.d/99infinity-refresh" <<'APTEOF'
+DPkg::Post-Invoke { "update-desktop-database /usr/share/applications >/dev/null 2>&1 || true; gtk-update-icon-cache -f -t /usr/share/icons/hicolor >/dev/null 2>&1 || true; update-mime-database /usr/share/mime >/dev/null 2>&1 || true"; };
+APTEOF
   # Default browser (Brave) and default file manager (Infinity File Manager).
   mkdir -p "${home}/.config" "${ROOTFS}/etc/xdg"
   for mimeapps in "${home}/.config/mimeapps.list" "${ROOTFS}/etc/xdg/mimeapps.list"; do
@@ -1235,6 +1266,10 @@ fi
 # Clipboard history daemon (Win+V manager reads its store).
 if ! pgrep -f 'infinity-clipboard --daemon' >/dev/null 2>&1; then
   infinity-clipboard --daemon >>/tmp/infinity-clipboard.log 2>&1 < /dev/null &
+fi
+# AppImage entries + XDG autostart watcher.
+if ! pgrep -f 'infinity-appwatch' >/dev/null 2>&1; then
+  infinity-appwatch >>/tmp/infinity-appwatch.log 2>&1 < /dev/null &
 fi
 EOF
   chmod 0755 "${home}/.config/labwc/autostart"
@@ -1534,6 +1569,8 @@ SVGEOF
   # Screenshot (grim on Wayland), internet time sync and Wi-Fi diagnostics.
   install -Dm0755 "${RUST_DIR}/desktop/infinity-screenshot.sh" \
     "${ROOTFS}/usr/bin/infinity-screenshot"
+  install -Dm0755 "${RUST_DIR}/desktop/infinity-appwatch.sh" \
+    "${ROOTFS}/usr/bin/infinity-appwatch"
   install -Dm0755 "${RUST_DIR}/desktop/time-sync.sh" \
     "${ROOTFS}/usr/lib/infinity/time-sync"
   install -Dm0755 "${RUST_DIR}/desktop/infinity-wifi-report.sh" \
