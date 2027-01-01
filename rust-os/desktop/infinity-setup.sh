@@ -185,7 +185,23 @@ fi
 for d in Desktop Documents Downloads Pictures Music Videos Templates; do
     mkdir -p "$USER_HOME/$d" || warn "mkdir $USER_HOME/$d failed"
 done
-chown -R "$USERNAME:$USER_GID" "$USER_HOME" 2>/dev/null || warn "chown -R home failed"
+# cp -a preserves root ownership/modes from skel; .cache must exist and be
+# user-writable or first-boot font/Mesa/egui caches fail and the panel
+# may never paint. Fail the install loudly here, not at first boot.
+mkdir -p "$USER_HOME/.cache" "$USER_HOME/.config" "$USER_HOME/.local/share" \
+    || die "mkdir XDG dirs in $USER_HOME failed"
+chown -R "$USERNAME:$USER_GID" "$USER_HOME" || die "chown -R home failed"
+chmod 0750 "$USER_HOME" || die "chmod home failed"
+chmod 0700 "$USER_HOME/.cache" || die "chmod .cache failed"
+chmod -R u+rwX "$USER_HOME/.cache" "$USER_HOME/.config" "$USER_HOME/.local" \
+    || die "chmod XDG dirs failed"
+if command -v setpriv >/dev/null 2>&1; then
+    setpriv --reuid="$USER_UID" --regid="$USER_GID" --clear-groups \
+        sh -c 'touch "$1/.cache/.infinity-write-test" "$1/.config/.infinity-write-test"' \
+        sh "$USER_HOME" || die "home XDG dirs not writable by $USERNAME"
+    rm -f "$USER_HOME/.cache/.infinity-write-test" \
+          "$USER_HOME/.config/.infinity-write-test"
+fi
 
 # --- Locale / Keyboard / Timezone sync ---
 strip_quotes() { sed "s/^[\"']//; s/[\"']$//"; }
@@ -244,7 +260,7 @@ fi
 } >> "$LABWC_TMP"
 mv "$LABWC_TMP" "$LABWC_ENV" || die "mv labwc environment failed"
 
-chown -R "$USERNAME:$USER_GID" "$USER_HOME/.config" 2>/dev/null || warn "chown .config failed"
+chown -R "$USERNAME:$USER_GID" "$USER_HOME/.config" || die "chown .config failed"
 
 # --- Remove live user ---
 if [ "$USERNAME" != "live" ] && getent passwd live >/dev/null 2>&1; then
