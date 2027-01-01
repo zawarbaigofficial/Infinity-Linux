@@ -297,7 +297,7 @@ fn save_items(items: &[DeskItem]) {
 
 fn item_rect(item: &DeskItem) -> Rect {
     let w = (96.0f32).max(item.size + 44.0);
-    let h = item.size + 54.0;
+    let h = item.size + 62.0; // icon + gap + 2 label lines, no spill
     Rect::from_min_size(Pos2::new(item.x, item.y), Vec2::new(w, h))
 }
 
@@ -818,7 +818,7 @@ impl DesktopApp {
         resize_finished: &mut Option<(String, f32)>,
     ) {
         let w = 96.0f32.max(item.size + 44.0);
-        let h = item.size + 54.0;
+        let h = item.size + 62.0; // icon + gap + 2 label lines, no spill
 
         let max_x = (screen.right() - w).max(0.0);
         let max_y = (screen.bottom() - taskbar_h - h).max(0.0);
@@ -850,7 +850,7 @@ impl DesktopApp {
             if resizing_key == &item.key {
                 if let Some(pos) = ctx.input(|i| i.pointer.latest_pos()) {
                     let new_w_approx = pos.x - rect.left() - 44.0;
-                    let new_h_approx = pos.y - rect.top() - 54.0;
+                    let new_h_approx = pos.y - rect.top() - 62.0;
                     let target_sz = clamp_icon_size(new_w_approx.max(new_h_approx));
                     if let Some(it) = self.items.iter_mut().find(|i| i.key == item.key) {
                         it.size = target_sz;
@@ -950,7 +950,16 @@ impl DesktopApp {
         let font_sz = (item.size * 0.22).clamp(11.0, 15.0);
         let font_id = FontId::proportional(font_sz);
         let max_text_w = (rect.width() - 10.0).max(10.0);
-        let galley = ui.painter().layout(name.clone(), font_id, Color32::WHITE, max_text_w);
+        let mut job = egui::text::LayoutJob::single_section(
+            name.clone(),
+            egui::TextFormat { font_id, color: Color32::WHITE, ..Default::default() },
+        );
+        job.halign = egui::Align::Center;
+        job.wrap.max_width = max_text_w;
+        job.wrap.max_rows = 2;
+        job.wrap.break_anywhere = true;
+        job.wrap.overflow_character = Some('…');
+        let galley = ui.fonts(|f| f.layout_job(job));
 
         let text_x = snap_to_pixel(rect.center().x - galley.rect.width() / 2.0, ppp);
         let text_y = snap_to_pixel(icon_top_y + icon_sz + 6.0, ppp);
