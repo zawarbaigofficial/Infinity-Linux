@@ -274,7 +274,11 @@ pub fn write_config(map: &BTreeMap<String, String>) -> Result<(), String> {
         text.push_str(v);
         text.push('\n');
     }
-    fs::write(config_file(), text).map_err(|e| e.to_string())
+    // Atomic: the desktop polls settings.conf every second; a truncating
+    // write lets it read a half-written file and flash default prefs.
+    let tmp = config_dir().join(format!(".settings.conf.tmp-{}", std::process::id()));
+    fs::write(&tmp, text).map_err(|e| e.to_string())?;
+    fs::rename(&tmp, config_file()).map_err(|e| e.to_string())
 }
 
 pub fn config_value(map: &BTreeMap<String, String>, key: &str, default: &str) -> String {
