@@ -212,6 +212,9 @@ fn apply_launch_env(cmd: &mut Command) {
     cmd.env("GDK_BACKEND", "wayland,x11");
     cmd.env("QT_QPA_PLATFORM", "wayland;xcb");
     cmd.env("XDG_CURRENT_DESKTOP", "Infinity:labwc");
+    cmd.env("ELECTRON_OZONE_PLATFORM_HINT", "auto");
+    cmd.env("SDL_VIDEODRIVER", "wayland,x11");
+    cmd.env("CLUTTER_BACKEND", "wayland,x11");
 }
 
 fn spawn_detached(cmd: &mut Command, label: &str) -> bool {
@@ -793,9 +796,11 @@ pub fn scan_desktop_apps() -> Vec<DesktopApp> {
                           // NoDisplay/Hidden entry claims the id here and
                           // thereby hides the system entry.
             }
-            let Ok(text) = fs::read_to_string(&path) else {
+            let Ok(bytes) = fs::read(&path) else {
                 continue;
             };
+            let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes);
+            let text = String::from_utf8_lossy(bytes);
             let Some(app) = parse_desktop_file(&id, &path.to_string_lossy(), &text) else {
                 continue;
             };
@@ -810,6 +815,21 @@ pub fn scan_desktop_apps() -> Vec<DesktopApp> {
             // higher-priority one. A genuinely separate editor with its own
             // binary stays listed once, which is correct.
             if !seen_keys.insert(format!("{}|{}", norm_name(&app.name), exe)) {
+                continue;
+            }
+            // Hide entries whose program cannot run (stale TryExec-less
+            // leftovers); DBusActivatable and env/sh/flatpak wrappers pass
+            // via exec_basename unwrapping, absolute Exec paths are checked
+            // directly.
+            if !app.dbus_activatable
+                && !exe.is_empty()
+                && command_in_path(&exe).is_none()
+                && app
+                    .exec
+                    .first()
+                    .map(|p| command_in_path(p).is_none())
+                    .unwrap_or(true)
+            {
                 continue;
             }
             apps.push(app);
@@ -829,8 +849,31 @@ fn command_in_path(name: &str) -> Option<String> {
     if name.contains('/') {
         return is_exec(Path::new(name)).then(|| name.to_string());
     }
+    // Search launch-env dirs, not just the panel process PATH: user and
+    // Flatpak bins plus paths.txt entries (Settings > PATH).
+    let home = system::home_dir();
+    let mut dirs: Vec<String> = vec![
+        format!("{home}/.local/bin"),
+        "/var/lib/flatpak/exports/bin".into(),
+        format!("{home}/.local/share/flatpak/exports/bin"),
+    ];
+    if let Ok(text) =
+        fs::read_to_string(format!("{home}/.config/infinity-desktop/paths.txt"))
+    {
+        for line in text.lines().take(32) {
+            let l = line.trim();
+            if l.starts_with('/')
+                && !l.contains(':')
+                && !l.split('/').any(|c| c == "..")
+                && !l.chars().any(|c| c.is_whitespace())
+            {
+                dirs.push(l.to_string());
+            }
+        }
+    }
     let path = std::env::var("PATH").unwrap_or_default();
-    for dir in path.split(':').filter(|d| !d.is_empty()) {
+    dirs.extend(path.split(':').filter(|d| !d.is_empty()).map(str::to_string));
+    for dir in &dirs {
         let full = format!("{dir}/{name}");
         if is_exec(Path::new(&full)) {
             return Some(full);
