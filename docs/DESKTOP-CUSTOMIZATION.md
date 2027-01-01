@@ -61,11 +61,17 @@ Infinity Settings → **Personalization** has the controls:
 
 - Dark / Light mode
 - GTK theme, icon pack and cursor theme (Zorin lists)
-- Wallpaper pictures: `bloom` (default), `aurora`, `ocean`, `sunset`, `lilac`,
-  `graphite` from `/usr/share/backgrounds/infinity/*.png` (preview thumbnails in
-  Settings; the desktop repaints immediately), or any custom image file/PNG/JPG
-  path. Put your own pictures in `~/Pictures` and type the full path, or copy
-  them to `~/.local/share/backgrounds/infinity/<name>.png`.
+- Wallpaper: presets `bloom` (default), `aurora`, `ocean`, `sunset`, `lilac`,
+  `graphite` from `/usr/share/backgrounds/infinity/*.png`, or **Browse…** in
+  Settings → Personalization for any picture (jpg/png/webp/gif/bmp/avif/heic/
+  tiff, normalised via ffmpeg, EXIF rotation applied), live video / animated
+  gif/webp (`wallpaper=live:`, fps + pause-on-battery/fullscreen options,
+  poster frame on the lock screen), a slideshow folder
+  (`wallpaper=slideshow:`), or a solid colour (`wallpaper=color:#RRGGBB`).
+  Fit modes fill/fit/stretch/center/tile and a dim overlay are in the same
+  card; drag-and-drop a file onto Settings also applies it. Custom files are
+  copied to `~/.local/share/backgrounds/infinity/custom/` so they survive
+  removable media being unplugged.
 - Accent colour (cyan, blue, purple, green, orange, pink)
 - Taskbar layout: Centered (Windows 11) or Left aligned
 - Collapsible sidebar: the `«` / `»` button switches compact (icons only) and
@@ -107,6 +113,7 @@ need a server titlebar.
 | --- | --- |
 | `Super+Space` | Open Start menu (`infinity-panel --start`) |
 | `Super+Return` | Infinity Terminal |
+| `Ctrl+Alt+T` | Infinity Terminal |
 | `Super+N` | Infinity Notepad |
 | `Super+F` | Infinity Files |
 | `Super+B` | Brave Browser |
