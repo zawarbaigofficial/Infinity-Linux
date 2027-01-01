@@ -68,6 +68,7 @@ enum Section {
     Network,
     Devices,
     Apps,
+    PathEnvironment,
     Accounts,
     TimeLanguage,
     Keyboard,
@@ -84,6 +85,7 @@ impl Section {
         Section::Network,
         Section::Devices,
         Section::Apps,
+        Section::PathEnvironment,
         Section::Accounts,
         Section::TimeLanguage,
         Section::Keyboard,
@@ -99,6 +101,7 @@ impl Section {
             Section::Network => "Network & internet",
             Section::Devices => "Bluetooth & devices",
             Section::Apps => "Apps",
+            Section::PathEnvironment => "PATH / Environment",
             Section::Accounts => "Accounts",
             Section::TimeLanguage => "Time & language",
             Section::Keyboard => "Keyboard",
@@ -115,6 +118,7 @@ impl Section {
             Section::Network => BadgeIcon::Network,
             Section::Devices => BadgeIcon::Devices,
             Section::Apps => BadgeIcon::Apps,
+            Section::PathEnvironment => BadgeIcon::Path,
             Section::Accounts => BadgeIcon::Accounts,
             Section::TimeLanguage => BadgeIcon::Time,
             Section::Keyboard => BadgeIcon::Keyboard,
@@ -124,6 +128,66 @@ impl Section {
             Section::About => BadgeIcon::About,
         }
     }
+}
+
+/// System folders always come first; user entries are appended after them
+/// (mirrors infinity-session.sh), so /usr/bin/ffmpeg cannot be shadowed.
+const SYSTEM_PATH_DIRS: [&str; 5] = ["/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"];
+const MAX_PATH_ENTRIES: usize = 32;
+
+fn paths_file() -> std::path::PathBuf {
+    config_dir().join("paths.txt")
+}
+
+/// Validation identical to apply_user_paths() in infinity-session.sh.
+/// Returns Err(reason) for entries the session would silently skip, except
+/// a missing folder, which is saveable (session skips it until it exists).
+fn validate_path_entry(entry: &str, existing: &[String]) -> Result<(), String> {
+    if entry.is_empty() {
+        return Err("Enter a folder path".into());
+    }
+    if !entry.starts_with('/') {
+        return Err("Path must be absolute (start with / or ~/)".into());
+    }
+    if entry.len() > 255 {
+        return Err("Path is longer than 255 characters".into());
+    }
+    if entry.contains(':') || entry.chars().any(char::is_whitespace) {
+        return Err("Path must not contain ':' or spaces".into());
+    }
+    if entry.split('/').any(|part| part == "..") {
+        return Err("Path must not contain '..'".into());
+    }
+    if SYSTEM_PATH_DIRS.contains(&entry) {
+        return Err("That folder is already in the system PATH".into());
+    }
+    if existing.iter().any(|e| e == entry) {
+        return Err("That folder is already in the list".into());
+    }
+    if existing.len() >= MAX_PATH_ENTRIES {
+        return Err("At most 32 user folders are applied".into());
+    }
+    Ok(())
+}
+
+fn path_entry_warning(entry: &str) -> Option<String> {
+    if let Err(reason) = validate_path_entry(entry, &[]) {
+        return Some(reason);
+    }
+    if !std::path::Path::new(entry).is_dir() {
+        return Some("Folder does not exist yet; skipped until it does".into());
+    }
+    None
+}
+
+fn resolve_in_path(program: &str) -> Option<std::path::PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path).find_map(|dir| {
+        let candidate = dir.join(program);
+        let meta = fs::metadata(&candidate).ok()?;
+        (meta.is_file() && meta.permissions().mode() & 0o111 != 0).then_some(candidate)
+    })
 }
 
 #[derive(Clone)]
@@ -418,6 +482,11 @@ struct SettingsApp {
     search_visible: bool,
     filemanager_appearance: String,
     filemanager_glass_alpha: u32,
+    path_entries: Vec<String>,
+    path_new: String,
+    path_loaded: bool,
+    path_dirty: bool,
+    path_ffmpeg: String,
 }
 
 impl SettingsApp {
@@ -523,6 +592,11 @@ impl SettingsApp {
             search_visible,
             filemanager_appearance,
             filemanager_glass_alpha,
+            path_entries: Vec::new(),
+            path_new: String::new(),
+            path_loaded: false,
+            path_dirty: false,
+            path_ffmpeg: String::new(),
         };
         app.refresh_network();
         app.refresh_devices();
@@ -559,6 +633,7 @@ impl SettingsApp {
             cfg.insert(key.to_string(), valid_component_theme(self.component_themes.get(*key).map(|s| s.as_str()).unwrap_or("system")));
         }
         cfg.insert("taskbar_style".into(), if self.taskbar_style == "smooth" { "smooth" } else { "classic" }.to_string());
+        cfg.insert("taskbar_style_migrated".into(), "1".to_string());
         cfg.insert("search_visible".into(), self.search_visible.to_string());
         cfg.insert("filemanager_appearance".into(), valid_fm_appearance(&self.filemanager_appearance));
         cfg.insert("filemanager_glass_alpha".into(), format_fm_glass_alpha(self.filemanager_glass_alpha));
@@ -1195,6 +1270,240 @@ impl SettingsApp {
         }
     }
 
+    fn load_path_entries(&mut self) {
+        self.path_entries.clear();
+        if let Ok(text) = fs::read_to_string(paths_file()) {
+            for line in text.lines() {
+                let line = line.trim();
+                if !line.is_empty() && !line.starts_with('#') {
+                    self.path_entries.push(line.to_string());
+                }
+            }
+        }
+        self.path_dirty = false;
+        self.path_loaded = true;
+        // Resolve once, not per frame (repaint timer is 750 ms).
+        self.path_ffmpeg = match resolve_in_path("ffmpeg") {
+            Some(found) => {
+                let version = cmd_output("ffmpeg", &["-version"]);
+                let first = version.lines().next().unwrap_or("").trim().to_string();
+                format!("{}  ({first})", found.display())
+            }
+            None => "not found in PATH".to_string(),
+        };
+    }
+
+    fn save_path_entries(&mut self) {
+        let file = paths_file();
+        if file
+            .symlink_metadata()
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(false)
+        {
+            self.status = "paths.txt is a symbolic link; refusing to write through it".into();
+            return;
+        }
+        // Validate all, dedupe keeping first occurrence (list order = priority).
+        let mut clean: Vec<String> = Vec::new();
+        for entry in &self.path_entries {
+            if let Err(reason) = validate_path_entry(entry, &clean) {
+                self.status = format!("Not saved: {entry}: {reason}");
+                return;
+            }
+            clean.push(entry.clone());
+        }
+        if let Err(e) = fs::create_dir_all(config_dir()) {
+            self.status = format!("Could not create {}: {e}", config_dir().display());
+            return;
+        }
+        let mut text = String::from(
+            "# Infinity OS user PATH\n\
+             # One absolute folder per line. Blank lines and # comments are ignored.\n\
+             # Entries are appended after the system folders at sign-in, so system\n\
+             # tools such as ffmpeg keep priority. Edit in Settings > PATH /\n\
+             # Environment or here in Infinity Notepad.\n",
+        );
+        for entry in &clean {
+            text.push_str(entry);
+            text.push('\n');
+        }
+        let tmp = config_dir().join(format!(".paths.txt.{}.tmp", std::process::id()));
+        let result = fs::write(&tmp, &text).and_then(|()| fs::rename(&tmp, &file));
+        if let Err(e) = result {
+            let _ = fs::remove_file(&tmp);
+            self.status = format!("Could not save {}: {e}", file.display());
+            return;
+        }
+        self.path_entries = clean;
+        self.path_dirty = false;
+        // Children launched from Settings inherit the new folders immediately;
+        // the running session itself cannot be changed from here.
+        let current = std::env::var("PATH").unwrap_or_default();
+        let mut parts: Vec<&str> = current.split(':').filter(|p| !p.is_empty()).collect();
+        for entry in &self.path_entries {
+            if std::path::Path::new(entry).is_dir() && !parts.contains(&entry.as_str()) {
+                parts.push(entry.as_str());
+            }
+        }
+        std::env::set_var("PATH", parts.join(":"));
+        self.status = "PATH saved. Applies at next sign-in and in new login shells; \
+                       already-running apps keep their current PATH."
+            .into();
+    }
+
+    fn draw_path_environment(&mut self, ui: &mut egui::Ui) {
+        if !self.path_loaded {
+            self.load_path_entries();
+        }
+        section_title(ui, "PATH / Environment", "Folders searched for programs");
+        card(ui, "How it works", |ui| {
+            ui.label(
+                "System folders are searched first (/usr/local/bin, /usr/bin, /bin, \
+                 /usr/sbin, /sbin), then your folders below in list order. Your \
+                 folders can add programs but cannot shadow system tools, so \
+                 ffmpeg always resolves to the system copy. Saved in \
+                 ~/.config/infinity-desktop/paths.txt; applies at next sign-in \
+                 and in new login shells.",
+            );
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("ffmpeg:").strong());
+                ui.label(RichText::new(&self.path_ffmpeg).monospace());
+            });
+        });
+
+        enum PathAction {
+            Up(usize),
+            Down(usize),
+            Remove(usize),
+        }
+        let mut action: Option<PathAction> = None;
+        let entries = self.path_entries.clone();
+        card(ui, "Your folders", |ui| {
+            if entries.is_empty() {
+                ui.weak("No user folders yet. Add one below, for example ~/.local/bin.");
+            }
+            for (i, entry) in entries.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(format!("{}.", i + 1)).color(palette().text_dim));
+                    ui.label(RichText::new(entry).monospace());
+                    if let Some(warning) = path_entry_warning(entry) {
+                        ui.label(RichText::new(warning).color(ACCENT_AMBER).size(11.5));
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("Remove").clicked() {
+                            action = Some(PathAction::Remove(i));
+                        }
+                        if ui
+                            .add_enabled(i + 1 < entries.len(), egui::Button::new("Down"))
+                            .clicked()
+                        {
+                            action = Some(PathAction::Down(i));
+                        }
+                        if ui.add_enabled(i > 0, egui::Button::new("Up")).clicked() {
+                            action = Some(PathAction::Up(i));
+                        }
+                    });
+                });
+            }
+        });
+        match action {
+            Some(PathAction::Up(i)) => {
+                self.path_entries.swap(i, i - 1);
+                self.path_dirty = true;
+            }
+            Some(PathAction::Down(i)) => {
+                self.path_entries.swap(i, i + 1);
+                self.path_dirty = true;
+            }
+            Some(PathAction::Remove(i)) => {
+                self.path_entries.remove(i);
+                self.path_dirty = true;
+            }
+            None => {}
+        }
+
+        let mut add_clicked = false;
+        card(ui, "Add a folder", |ui| {
+            ui.horizontal(|ui| {
+                let edit = ui.add(
+                    egui::TextEdit::singleline(&mut self.path_new)
+                        .desired_width(380.0)
+                        .hint_text("/home/you/.local/bin  or  ~/bin"),
+                );
+                if primary_button(ui, "Add", true)
+                    || (edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                {
+                    add_clicked = true;
+                }
+            });
+        });
+        if add_clicked {
+            let raw = self.path_new.trim().to_string();
+            let expanded = match raw.strip_prefix("~/") {
+                Some(rest) => home_dir().join(rest).display().to_string(),
+                None if raw == "~" => home_dir().display().to_string(),
+                None => raw,
+            };
+            match validate_path_entry(&expanded, &self.path_entries) {
+                Ok(()) => {
+                    self.path_entries.push(expanded);
+                    self.path_new.clear();
+                    self.path_dirty = true;
+                    self.status.clear();
+                }
+                Err(reason) => self.status = reason,
+            }
+        }
+
+        ui.horizontal(|ui| {
+            if primary_button(ui, "Save & Apply", self.path_dirty) {
+                self.save_path_entries();
+            }
+            if ui.button("Reload").clicked() {
+                self.load_path_entries();
+                self.status = "Reloaded from paths.txt".into();
+            }
+            if ui.button("Restore defaults").clicked() {
+                self.path_entries = vec![home_dir().join(".local/bin").display().to_string()];
+                self.path_dirty = true;
+            }
+            if ui.button("Open in Infinity Notepad").clicked() {
+                if self.path_dirty {
+                    self.status =
+                        "Save first, or Reload to discard changes, before editing in Notepad"
+                            .into();
+                } else {
+                    self.open_paths_editor();
+                    // Notepad edits land on disk; force a reload next visit.
+                    self.path_loaded = false;
+                }
+            }
+        });
+        ui.add_space(10.0);
+
+        let valid: Vec<&str> = self
+            .path_entries
+            .iter()
+            .map(String::as_str)
+            .filter(|e| path_entry_warning(e).is_none())
+            .collect();
+        let effective = SYSTEM_PATH_DIRS
+            .iter()
+            .copied()
+            .chain(valid)
+            .collect::<Vec<_>>()
+            .join(":");
+        card(ui, "Effective PATH at next sign-in", |ui| {
+            ui.label(RichText::new(effective).monospace().size(11.5));
+            ui.add_space(4.0);
+            ui.weak(format!(
+                "Current session PATH: {}",
+                std::env::var("PATH").unwrap_or_default()
+            ));
+        });
+    }
+
     fn draw_system(&mut self, ui: &mut egui::Ui) {
         section_title(ui, "System", "Computer name, hardware and power");
         card(ui, "Computer name", |ui| {
@@ -1209,21 +1518,21 @@ impl SettingsApp {
                 }
             });
         });
+        // PATH editing lives on its own sidebar page now.
+        let mut goto_path = false;
         card(ui, "Environment PATH", |ui| {
             ui.label(
-                "Extra folders searched for programs, one absolute path per line. \
-                 Saved in ~/.config/infinity-desktop/paths.txt and applied to the \
-                 session PATH at next sign-in (system folders keep priority, so \
-                 ffmpeg and other system tools cannot be shadowed).",
+                "Extra folders searched for programs are managed in Settings > PATH / Environment.",
             );
             ui.add_space(6.0);
-            if primary_button(ui, "Edit PATH in Infinity Notepad", true) {
-                self.open_paths_editor();
+            if primary_button(ui, "Open PATH / Environment", true) {
+                goto_path = true;
             }
-            ui.add_space(4.0);
-            let current = std::env::var("PATH").unwrap_or_default();
-            ui.weak(format!("Current PATH: {current}"));
         });
+        if goto_path {
+            self.section = Section::PathEnvironment;
+            self.status.clear();
+        }
         // Real memory usage from /proc/meminfo (kB).
         let meminfo = fs::read_to_string("/proc/meminfo").unwrap_or_default();
         let mem_kb = |key: &str| -> f64 {
@@ -1727,7 +2036,7 @@ impl SettingsApp {
                 for (key, _, _) in COMPONENT_THEMES {
                     self.component_themes.insert(key.to_string(), "system".to_string());
                 }
-                self.taskbar_style = "classic".into();
+                self.taskbar_style = "smooth".into();
                 self.search_visible = true;
                 self.filemanager_appearance = "opaque".into();
                 self.filemanager_glass_alpha = 82;
@@ -2725,6 +3034,7 @@ impl eframe::App for SettingsApp {
                             Section::Network => self.draw_network(ui),
                             Section::Devices => self.draw_devices(ui),
                             Section::Apps => self.draw_apps(ui),
+                            Section::PathEnvironment => self.draw_path_environment(ui),
                             Section::Accounts => self.draw_accounts(ui),
                             Section::TimeLanguage => self.draw_time_language(ui),
                             Section::Keyboard => self.draw_keyboard(ui),
@@ -2742,11 +3052,14 @@ impl eframe::App for SettingsApp {
 fn main() -> eframe::Result<()> {
     // `infinity-settings --personalization` opens straight on the wallpaper and
     // theme page (used by the desktop "Change wallpaper" menu entry).
-    let section = if std::env::args()
-        .skip(1)
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let section = if args
+        .iter()
         .any(|a| a == "--personalization" || a == "personalization")
     {
         Section::Personalization
+    } else if args.iter().any(|a| a == "--path" || a == "path") {
+        Section::PathEnvironment
     } else {
         Section::System
     };
