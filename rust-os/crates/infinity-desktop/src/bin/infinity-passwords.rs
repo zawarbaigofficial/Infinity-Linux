@@ -70,6 +70,7 @@ fn copy_to_clipboard_secure(secret: &[u8], tx: &Sender<Vec<u8>>) {
     mark_skip_hash(hash);
 
     if let Ok(mut child) = Command::new("wl-copy")
+        .arg("--sensitive")
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -182,20 +183,11 @@ impl eframe::App for PasswordApp {
             let tx_clone = self._clip_tx.clone();
             thread::spawn(move || {
                 thread::sleep(Duration::from_secs(30));
-                if let Ok(output) = Command::new("wl-paste").output() {
+                if let Ok(output) = Command::new("wl-paste").arg("--no-newline").output() {
                     let current_hash = fnv1a(&output.stdout);
                     let target_hash = fnv1a(&secret_bytes);
                     if current_hash == target_hash {
-                        if let Ok(mut child) = Command::new("wl-copy")
-                            .stdin(Stdio::piped())
-                            .stdout(Stdio::null())
-                            .stderr(Stdio::null())
-                            .spawn()
-                        {
-                            if let Some(mut stdin) = child.stdin.take() {
-                                let _ = stdin.write_all(b"");
-                            }
-                        }
+                        let _ = Command::new("wl-copy").arg("--clear").status();
                     }
                 }
                 let _ = tx_clone;
