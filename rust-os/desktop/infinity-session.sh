@@ -19,7 +19,7 @@ export XDG_SESSION_DESKTOP=Infinity
 export XDG_SESSION_TYPE=wayland
 export MOZ_ENABLE_WAYLAND=1
 export GDK_BACKEND=wayland,x11
-export QT_QPA_PLATFORM=wayland;xcb
+export QT_QPA_PLATFORM="wayland;xcb"
 export QT_WAYLAND_DISABLE_WINDOWDECORATION=1
 export ELECTRON_OZONE_PLATFORM_HINT=auto
 export SDL_VIDEODRIVER=wayland,x11
@@ -55,10 +55,21 @@ SPLASH_INTENDED=0
 SPLASH_RESTARTING=0
 PRINTK_SAVED=""
 log() {
-  if [ "$SPLASH_INTENDED" = 1 ] && { [ ! -f "${SPLASH_PIDFILE}.ready" ] || ! { read -r _pid < "$SPLASH_PIDFILE" 2>/dev/null && kill -0 "$_pid" 2>/dev/null; }; } && [ "$SPLASH_RESTARTING" = 0 ]; then
-    SPLASH_RESTARTING=1
-    start_splash
-    SPLASH_RESTARTING=0
+  # Only restart splash if it was intended but the splash process is actually dead.
+  # Do not restart while splash is starting (pid alive but .ready not yet created).
+  if [ "$SPLASH_INTENDED" = 1 ] && [ "$SPLASH_RESTARTING" = 0 ]; then
+    _splash_dead=1
+    if [ -f "$SPLASH_PIDFILE" ]; then
+      read -r _pid < "$SPLASH_PIDFILE" 2>/dev/null || _pid=""
+      if [ -n "$_pid" ] && kill -0 "$_pid" 2>/dev/null; then
+        _splash_dead=0
+      fi
+    fi
+    if [ "$_splash_dead" = 1 ]; then
+      SPLASH_RESTARTING=1
+      start_splash
+      SPLASH_RESTARTING=0
+    fi
   fi
   echo "infinity-session: $*" >> "$SPLASH_LOG" 2>/dev/null || true
   echo "infinity-session: $*" >> /dev/ttyS0 2>/dev/null || true
@@ -95,7 +106,7 @@ start_splash() {
     splash_pid=$!
 
     _i=0
-    while [ $_i -lt 30 ]; do
+    while [ $_i -lt 150 ]; do
       if [ -f "${SPLASH_PIDFILE}.ready" ]; then
         read -r _actual_pid < "$SPLASH_PIDFILE" 2>/dev/null || _actual_pid=""
         if [ -n "$_actual_pid" ] && kill -0 "$_actual_pid" 2>/dev/null; then
@@ -111,6 +122,16 @@ start_splash() {
       _i=$((_i + 1))
     done
 
+    # If splash process still alive after timeout, adopt it (keep SPLASH_INTENDED=1)
+    if kill -0 "$splash_pid" 2>/dev/null; then
+        SPLASH_ACTIVE=1
+        SPLASH_INTENDED=1
+        # Guard: .ready may not exist yet; log() must not re-enter start_splash.
+        SPLASH_RESTARTING=1
+        log "splash still running after timeout, adopting existing splash"
+        SPLASH_RESTARTING=0
+        return 0
+    fi
     SPLASH_INTENDED=0
     SPLASH_ACTIVE=0
     if [ -n "$PRINTK_SAVED" ]; then
@@ -378,6 +399,29 @@ prepare_labwc_config() {
   [ "$(sed -n 's/^tap_click=//p' "$SETTINGS_CONF" 2>/dev/null | head -n1)" = "false" ] && TAP=no
   sed -i -e "s|<naturalScroll>[a-z]*</naturalScroll>|<naturalScroll>${NATURAL}</naturalScroll>|g" \
          -e "s|<tap>[a-z]*</tap>|<tap>${TAP}</tap>|g" "${labwc_dir}/rc.xml" 2>/dev/null || true
+  WM_GAPS_ENABLED=true
+  [ "$(sed -n 's/^wm_tiling_gaps=//p' "$SETTINGS_CONF" 2>/dev/null | head -n1)" = "false" ] && WM_GAPS_ENABLED=false
+  WM_GAP_PX_RAW="$(sed -n 's/^wm_gap_px=//p' "$SETTINGS_CONF" 2>/dev/null | head -n1)"
+  case "$WM_GAP_PX_RAW" in
+    ''|*[!0-9]*) WM_GAP_PX=8 ;;
+    *) WM_GAP_PX="$WM_GAP_PX_RAW" ;;
+  esac
+  [ "$WM_GAP_PX" -lt 0 ] 2>/dev/null && WM_GAP_PX=0
+  [ "$WM_GAP_PX" -gt 24 ] 2>/dev/null && WM_GAP_PX=24
+  [ "$WM_GAPS_ENABLED" = "false" ] && WM_GAP_PX=0
+  WM_WS_ENABLED=true
+  [ "$(sed -n 's/^wm_workspaces=//p' "$SETTINGS_CONF" 2>/dev/null | head -n1)" = "false" ] && WM_WS_ENABLED=false
+  WM_WS_COUNT_RAW="$(sed -n 's/^wm_workspace_count=//p' "$SETTINGS_CONF" 2>/dev/null | head -n1)"
+  case "$WM_WS_COUNT_RAW" in
+    ''|*[!0-9]*) WM_WS_COUNT=4 ;;
+    *) WM_WS_COUNT="$WM_WS_COUNT_RAW" ;;
+  esac
+  [ "$WM_WS_COUNT" -lt 2 ] 2>/dev/null && WM_WS_COUNT=2
+  [ "$WM_WS_COUNT" -gt 4 ] 2>/dev/null && WM_WS_COUNT=4
+  [ "$WM_WS_ENABLED" = "false" ] && WM_WS_COUNT=1
+  sed -i -e "s|<gap>[0-9]*</gap>|<gap>${WM_GAP_PX}</gap>|" \
+         -e "s|\(<desktops[^>]*number=\"\)[0-9]*\([^\"]*\")|\1${WM_WS_COUNT}\2|" \
+         "${labwc_dir}/rc.xml" 2>/dev/null || true
   if grep -q '@[A-Z_]*@' "${labwc_dir}/rc.xml" 2>/dev/null; then
     log "warning: unresolved @PLACEHOLDER@ found in generated labwc rc.xml"
   fi
