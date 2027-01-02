@@ -211,13 +211,34 @@ impl eframe::App for PasswordApp {
         visuals.dark_mode = true;
         visuals.override_text_color = Some(TEXT_COLOR);
         visuals.window_fill = BG_COLOR;
-        visuals.panel_fill = PANEL_COLOR;
+        visuals.panel_fill = egui::Color32::from_rgba_unmultiplied(PANEL_COLOR.r(), PANEL_COLOR.g(), PANEL_COLOR.b(), 242);
+        visuals.window_rounding = egui::Rounding::same(18.0);
+        visuals.menu_rounding = egui::Rounding::same(18.0);
         visuals.widgets.noninteractive.bg_fill = CARD_COLOR;
         visuals.widgets.inactive.bg_fill = CARD_COLOR;
         visuals.widgets.hovered.bg_fill =
             egui::Color32::from_rgb(45, 45, 55);
         visuals.widgets.active.bg_fill = self.accent;
-        visuals.selection.bg_fill = self.accent;
+        visuals.widgets.noninteractive.rounding = egui::Rounding::same(12.0);
+        visuals.widgets.inactive.rounding = egui::Rounding::same(12.0);
+        visuals.widgets.hovered.rounding = egui::Rounding::same(12.0);
+        visuals.widgets.active.rounding = egui::Rounding::same(12.0);
+        visuals.widgets.open.rounding = egui::Rounding::same(12.0);
+        visuals.selection.bg_fill = egui::Color32::from_rgba_unmultiplied(
+            self.accent.r(),
+            self.accent.g(),
+            self.accent.b(),
+            90,
+        );
+        visuals.selection.stroke = egui::Stroke::new(
+            1.0_f32,
+            egui::Color32::from_rgba_unmultiplied(
+                self.accent.r(),
+                self.accent.g(),
+                self.accent.b(),
+                150,
+            ),
+        );
         ctx.set_visuals(visuals);
 
         egui::CentralPanel::default().show(ctx, |ui| {
@@ -381,7 +402,15 @@ impl eframe::App for PasswordApp {
                     let mut do_export_csv = false;
                     let mut do_import_csv = false;
 
-                    egui::TopBottomPanel::top("top_bar").show(ctx, |ui| {
+                    egui::TopBottomPanel::top("top_bar")
+                        .frame(
+                            egui::Frame::none()
+                                .fill(egui::Color32::from_rgba_unmultiplied(30, 34, 48, 242))
+                                .rounding(egui::Rounding::same(16.0))
+                                .stroke(egui::Stroke::new(1.0_f32, egui::Color32::from_white_alpha(36)))
+                                .inner_margin(egui::Margin::symmetric(12.0, 8.0)),
+                        )
+                        .show(ctx, |ui| {
                         ui.horizontal(|ui| {
                             if ui.button("Lock now").clicked() {
                                 do_lock = true;
@@ -467,6 +496,13 @@ impl eframe::App for PasswordApp {
                     egui::SidePanel::left("entries_list_panel")
                         .resizable(false)
                         .exact_width(300.0)
+                        .frame(
+                            egui::Frame::none()
+                                .fill(egui::Color32::from_rgba_unmultiplied(30, 34, 48, 242))
+                                .rounding(egui::Rounding::same(16.0))
+                                .stroke(egui::Stroke::new(1.0_f32, egui::Color32::from_white_alpha(36)))
+                                .inner_margin(egui::Margin::same(10.0)),
+                        )
                         .show(ctx, |ui| {
                             ui.add_space(8.0);
                             ui.horizontal(|ui| {
