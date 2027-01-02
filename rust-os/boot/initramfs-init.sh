@@ -331,9 +331,168 @@ scan_partitions() {
   return 1
 }
 
-mkdir -p /mnt/dev /mnt/iso /mnt/ro /mnt/rw /newroot /tmp
+# ==============================================================================
+# INFINITY LINUX LIVE USB PERSISTENCE SETUP GUIDE
+# ==============================================================================
+#
+# Infinity Linux live boot supports persistent storage on ext4 filesystems.
+# FAT, exFAT, and NTFS are NOT supported for overlay persistence because overlayfs
+# requires POSIX attributes (extended attributes, hard links, d_type support).
+#
+# ------------------------------------------------------------------------------
+# 1. OPTION A: Single USB Drive Setup (ISO + Persistence Partition)
+# ------------------------------------------------------------------------------
+# Write the Infinity Linux ISO image to a USB flash drive (e.g., /dev/sdX):
+#   sudo dd if=infinity-linux.iso of=/dev/sdX bs=4M status=progress conv=fsync
+#
+# Create a second partition on the remaining unallocated space of /dev/sdX:
+#   sudo fdisk /dev/sdX
+#     (Create partition 2 or 3 using remaining space, set type to Linux)
+#
+# Format the persistence partition as ext4 with label 'INFINITY_PERSIST':
+#   sudo mkfs.ext4 -L INFINITY_PERSIST /dev/sdX2
+#
+# ------------------------------------------------------------------------------
+# 2. OPTION B: Dual Drive Setup (ISO on USB 1, Persistence on USB 2/Disk)
+# ------------------------------------------------------------------------------
+# Insert a secondary USB drive or use a secondary disk partition (e.g., /dev/sdY1):
+#   sudo mkfs.ext4 -L INFINITY_PERSIST /dev/sdY1
+#
+# ------------------------------------------------------------------------------
+# 3. CUSTOM PERSISTENCE LABEL SUPPORT
+# ------------------------------------------------------------------------------
+# If you prefer a custom label (e.g., MY_DATA):
+#   sudo mkfs.ext4 -L MY_DATA /dev/sdX2
+#
+# Append parameter to kernel cmdline in GRUB / bootloader:
+#   infinity.persistence.label=MY_DATA
+#
+# ------------------------------------------------------------------------------
+# 4. GRUB BOOT MENU CONFIGURATION (grub.cfg)
+# ------------------------------------------------------------------------------
+# menuentry "Infinity Linux Live (with Persistence)" {
+#     linux /boot/vmlinuz iso-scan/filename=/infinity.iso infinity.persistence=1 quiet
+#     initrd /boot/initramfs.img
+# }
+# ==============================================================================
+
+# Function to parse persistence parameters from /proc/cmdline
+# Supported flags:
+#   infinity.persistence=1 or infinity.persistence (enables persistence with default label INFINITY_PERSIST)
+#   infinity.persistence.label=NAME (enables persistence with custom filesystem label NAME)
+parse_persistence_cmdline() {
+    PERSIST=0
+    PERSIST_LABEL="INFINITY_PERSIST"
+
+    set -- $(cat /proc/cmdline 2>/dev/null)
+    for arg in "$@"; do
+        case "$arg" in
+            infinity.persistence=1|infinity.persistence)
+                PERSIST=1
+                ;;
+            infinity.persistence.label=*)
+                PERSIST=1
+                PERSIST_LABEL="${arg#infinity.persistence.label=}"
+                ;;
+        esac
+    done
+}
+
+# Function to locate and mount an ext4 persistence partition, replacing RAM tmpfs with persistent storage
+# Returns 0 on success, 1 on any failure (triggering RAM tmpfs fallback)
+setup_persistence() {
+    local dev persist_dev="" attempt=1
+    local upper_dir work_dir info
+
+    if [ "$PERSIST" != "1" ]; then
+        return 1
+    fi
+
+    [ -n "$PERSIST_LABEL" ] || PERSIST_LABEL="INFINITY_PERSIST"
+
+    msg "Searching for persistence partition (LABEL: $PERSIST_LABEL, TYPE: ext4)..."
+
+    # Retry loop for USB devices that enumerate late
+    while [ $attempt -le 10 ]; do
+        for dev in /dev/sr* /dev/sd*[0-9] /dev/hd*[0-9] /dev/vd*[0-9] /dev/xvd*[0-9] \
+                   /dev/nvme*p*[0-9]* /dev/mmcblk*p*[0-9]*; do
+            [ -b "$dev" ] || continue
+
+            # Skip the current boot source partition to avoid conflicting mounts
+            if [ -n "$BOOT_DEV" ] && [ "$dev" = "$BOOT_DEV" ]; then
+                continue
+            fi
+
+            # Read device metadata using blkid
+            info=$(blkid "$dev" 2>/dev/null)
+            case "$info" in
+                *LABEL=\"$PERSIST_LABEL\"*TYPE=\"ext4\"*|*TYPE=\"ext4\"*LABEL=\"$PERSIST_LABEL\"*)
+                    persist_dev="$dev"
+                    break 2
+                    ;;
+            esac
+        done
+
+        # Rescan storage devices every 3rd attempt if helper is available
+        if [ $((attempt % 3)) -eq 0 ] && type rescan_disks >/dev/null 2>&1; then
+            rescan_disks
+        fi
+
+        sleep 1
+        attempt=$((attempt + 1))
+    done
+
+    if [ -z "$persist_dev" ]; then
+        msg "WARNING: Persistence partition '$PERSIST_LABEL' (ext4) not found."
+        return 1
+    fi
+
+    msg "Found persistence partition: $persist_dev"
+
+    mkdir -p /mnt/persist
+
+    if ! mount -t ext4 -o rw,noatime "$persist_dev" /mnt/persist 2>/dev/null; then
+        msg "WARNING: Failed to mount persistence device $persist_dev."
+        return 1
+    fi
+
+    # Verify write capability (creates and removes temporary marker file)
+    if ! echo "1" > /mnt/persist/.persist_test 2>/dev/null || ! rm -f /mnt/persist/.persist_test 2>/dev/null; then
+        msg "WARNING: Persistence filesystem on $persist_dev is not writable."
+        umount /mnt/persist 2>/dev/null
+        return 1
+    fi
+
+    upper_dir="/mnt/persist/infinity-persistence/upper"
+    work_dir="/mnt/persist/infinity-persistence/work"
+
+    # Work directory must be clean for overlayfs to mount correctly
+    rm -rf "$work_dir" 2>/dev/null
+    mkdir -p "$upper_dir" "$work_dir"
+
+    if ! mount -t overlay overlay -o lowerdir=/mnt/ro,upperdir="$upper_dir",workdir="$work_dir" /newroot 2>/dev/null; then
+        msg "WARNING: Overlay mount with persistent storage upperdir failed."
+        umount /mnt/persist 2>/dev/null
+        return 1
+    fi
+
+    # Expose persistent partition inside root filesystem for user inspection/backup
+    mkdir -p /newroot/mnt/persistence
+    if ! mount --bind /mnt/persist /newroot/mnt/persistence 2>/dev/null; then
+        msg "WARNING: Could not bind-mount /mnt/persist to /newroot/mnt/persistence."
+    fi
+
+    # Mark active persistence in target mount
+    echo "$persist_dev" > /newroot/mnt/persistence/.infinity-persistence-active 2>/dev/null
+
+    msg "Persistence active: $persist_dev successfully mounted."
+    return 0
+}
+
+mkdir -p /mnt/dev /mnt/iso /mnt/ro /mnt/rw /mnt/persist /newroot /tmp
 
 parse_cmdline
+parse_persistence_cmdline
 rescan_disks
 sleep 1
 
@@ -375,13 +534,34 @@ if ! mount -t squashfs -o ro,loop "$IMAGE_FILE" /mnt/ro 2>/dev/null; then
   mount -t squashfs -o ro "$loopdev" /mnt/ro || die "cannot mount squashfs image ${IMAGE_FILE}"
 fi
 
-# tmpfs overlay: all writes stay in RAM, the boot medium is never touched.
-# 60% cap (was 75%): on 3.2GB RAM leave room for apps + zram swap.
-mount -t tmpfs -o size=60% tmpfs /mnt/rw || die "cannot create RAM overlay"
-mkdir -p /mnt/rw/upper /mnt/rw/work
-mount -t overlay overlay \
-  -o lowerdir=/mnt/ro,upperdir=/mnt/rw/upper,workdir=/mnt/rw/work /newroot || \
-  die "cannot mount overlay root"
+# Persistence With USB (infinity.persistence=1): overlay upper/work on an
+# ext4 partition labelled INFINITY_PERSIST; any failure falls back to the
+# RAM tmpfs overlay below (60% cap: on 3.2GB RAM leave room for apps+zram).
+# Integrated overlay setup replacing standard tmpfs block in initramfs-init.sh
+# Attempts persistent overlay first if PERSIST=1; falls back seamlessly to RAM tmpfs overlay on failure.
+
+PERSIST_SUCCESS=0
+
+if [ "$PERSIST" = "1" ]; then
+    if setup_persistence; then
+        PERSIST_SUCCESS=1
+    else
+        msg "Falling back to RAM-based tmpfs overlay (non-persistent)."
+    fi
+fi
+
+if [ "$PERSIST_SUCCESS" -ne 1 ]; then
+    msg "Setting up RAM-based tmpfs overlay..."
+    mkdir -p /mnt/rw
+    if ! mount -t tmpfs -o size=60% tmpfs /mnt/rw 2>/dev/null; then
+        die "Failed to mount tmpfs overlay storage on /mnt/rw"
+    fi
+
+    mkdir -p /mnt/rw/upper /mnt/rw/work
+    if ! mount -t overlay overlay -o lowerdir=/mnt/ro,upperdir=/mnt/rw/upper,workdir=/mnt/rw/work /newroot 2>/dev/null; then
+        die "Failed to mount overlay on /newroot"
+    fi
+fi
 
 # /sbin/init is infinity-init (PID 1). It starts /usr/bin/infinity-session,
 # which starts labwc + infinity-desktop (Infinity OS desktop) directly. Do not fall
