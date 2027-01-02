@@ -4,7 +4,7 @@
 //!
 //! Built on `egui_term` (egui 0.29) with a custom Windows 11 style window
 //! frame, pill tabs and toolbar. Each tab owns a real PTY running the user's
-//! login shell with `TERM=xterm-256color`.
+//! login shell with `TERM=xterm-256color`. Truecolor (COLORTERM), OSC 52 clipboard and OSC 133 shell integration are supported for AI-agent/CLI tools.
 #![allow(float_literal_f32_fallback)]
 
 use std::env;
@@ -148,6 +148,9 @@ pub struct InfinityTerminal {
     /// floating-window mode used inside the desktop shell.
     native: bool,
     settings_open: bool,
+    search_open: bool,
+    search_query: String,
+    search_status: String,
     rect: Rect,
     tabs: Vec<Tab>,
     active: usize,
@@ -159,6 +162,23 @@ pub struct InfinityTerminal {
     theme_checked: Option<std::time::Instant>,
 }
 
+fn ensure_terminal_env() {
+    let term = env::var("TERM").unwrap_or_default();
+    if term.is_empty() || term == "dumb" || term == "linux" || term == "vt100" {
+        env::set_var("TERM", "xterm-256color");
+    }
+    env::set_var("COLORTERM", "truecolor");
+    env::set_var("TERM_PROGRAM", "InfinityTerminal");
+    env::set_var("INFINITY_TERMINAL", "1");
+
+    let lang_unset = env::var("LANG").unwrap_or_default().is_empty();
+    let lc_all_unset = env::var("LC_ALL").unwrap_or_default().is_empty();
+    let lc_ctype_unset = env::var("LC_CTYPE").unwrap_or_default().is_empty();
+    if lang_unset && lc_all_unset && lc_ctype_unset {
+        env::set_var("LANG", "C.UTF-8");
+    }
+}
+
 impl InfinityTerminal {
     pub fn new() -> Self {
         let (tx, rx) = mpsc::channel();
@@ -168,6 +188,9 @@ impl InfinityTerminal {
             maximized: false,
             native: false,
             settings_open: false,
+            search_open: false,
+            search_query: String::new(),
+            search_status: String::new(),
             rect: Rect::from_min_size(Pos2::new(210.0, 96.0), Vec2::new(960.0, 600.0)),
             tabs: Vec::new(),
             active: 0,
@@ -209,6 +232,7 @@ impl InfinityTerminal {
     }
 
     pub fn add_tab(&mut self, ctx: &egui::Context) {
+        ensure_terminal_env();
         let id = self.next_id;
         self.next_id += 1;
         // Terminal=true desktop apps: first tab runs their argv directly
@@ -267,6 +291,20 @@ impl InfinityTerminal {
                         }
                     }
                 }
+                PtyEvent::ClipboardStore(_, text) => {
+                    if !text.is_empty() && text.len() <= 1_048_576 {
+                        write_clipboard(&text);
+                    }
+                }
+                PtyEvent::ClipboardLoad(_, formatter) => {
+                    let clip = read_clipboard().unwrap_or_default();
+                    let reply = formatter(&clip);
+                    if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
+                        if let Some(backend) = tab.backend.as_mut() {
+                            backend.process_command(BackendCommand::Write(reply.into_bytes()));
+                        }
+                    }
+                }
                 _ => {}
             }
         }
@@ -279,6 +317,18 @@ impl InfinityTerminal {
         let close_tab = ctx.input_mut(|i| {
             i.consume_key(egui::Modifiers::CTRL | egui::Modifiers::SHIFT, egui::Key::W)
         });
+        let clear = if self.open {
+            ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL | egui::Modifiers::SHIFT, egui::Key::K))
+        } else { false };
+        let search_toggle = if self.open {
+            ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL | egui::Modifiers::SHIFT, egui::Key::F))
+        } else { false };
+        let page_up = if self.open {
+            ctx.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::PageUp))
+        } else { false };
+        let page_down = if self.open {
+            ctx.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::PageDown))
+        } else { false };
 
         if new_tab {
             self.open_window(ctx);
@@ -286,6 +336,30 @@ impl InfinityTerminal {
         }
         if close_tab && self.open {
             self.close_active_tab();
+        }
+        if clear && self.open {
+            if let Some(tab) = self.tabs.get_mut(self.active) {
+                if let Some(backend) = tab.backend.as_mut() {
+                    backend.process_command(BackendCommand::ClearScrollback);
+                }
+            }
+        }
+        if search_toggle && self.open {
+            self.search_open = !self.search_open;
+        }
+        if page_up && self.open {
+            if let Some(tab) = self.tabs.get_mut(self.active) {
+                if let Some(backend) = tab.backend.as_mut() {
+                    backend.process_command(BackendCommand::ScrollPage(1));
+                }
+            }
+        }
+        if page_down && self.open {
+            if let Some(tab) = self.tabs.get_mut(self.active) {
+                if let Some(backend) = tab.backend.as_mut() {
+                    backend.process_command(BackendCommand::ScrollPage(-1));
+                }
+            }
         }
     }
 
@@ -384,6 +458,9 @@ impl InfinityTerminal {
         let mut drag_delta = Vec2::ZERO;
         let mut copied = false;
         let mut pasted = false;
+        let mut copied_all = false;
+        let mut clear_scrollback = false;
+        let mut search_requested: Option<String> = None;
         let mut restore_from_max = false;
         let mut new_prefs = self.prefs.clone();
         let mut save_prefs = false;
@@ -410,6 +487,9 @@ impl InfinityTerminal {
         let active = self.active;
         let maximized = self.maximized;
         let settings_open = self.settings_open;
+        let search_open = self.search_open;
+        let mut search_query = self.search_query.clone();
+        let search_status = self.search_status.clone();
 
         egui::Area::new(egui::Id::new("infinity-terminal-window"))
             .order(egui::Order::Foreground)
@@ -751,7 +831,7 @@ impl InfinityTerminal {
                         // Search pill (decorative, does not steal terminal focus).
                         let search_rect = Rect::from_min_size(
                             Pos2::new(toolbar_rect.left() + 96.0, toolbar_rect.top() + 8.0),
-                            Vec2::new(210.0, 28.0),
+                            Vec2::new(if search_open { 320.0 } else { 210.0 }, 28.0),
                         );
                         tp.rect_filled(search_rect, Rounding::same(6.0), theme::CANVAS);
                         tp.rect_stroke(
@@ -768,10 +848,42 @@ impl InfinityTerminal {
                         tp.text(
                             Pos2::new(search_rect.left() + 28.0, search_rect.center().y),
                             Align2::LEFT_CENTER,
-                            "Search",
+                            if search_open { "" } else { "Search  Ctrl+Shift+F" },
                             FontId::proportional(12.5),
                             theme::TEXT_DIM,
                         );
+
+                        if search_open {
+                            let mut search_ui = ui.new_child(
+                                egui::UiBuilder::new()
+                                    .max_rect(search_rect.shrink2(Vec2::new(24.0, 3.0)))
+                                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                            );
+                            let resp = search_ui.add(
+                                egui::TextEdit::singleline(&mut search_query)
+                                    .hint_text("Search scrollback, Enter")
+                                    .desired_width(240.0),
+                            );
+                            resp.request_focus();
+                            if resp.lost_focus()
+                                && search_ui.input(|i| i.key_pressed(egui::Key::Enter))
+                            {
+                                search_requested = Some(search_query.clone());
+                            }
+                            if search_ui.button("Go").clicked() {
+                                search_requested = Some(search_query.clone());
+                            }
+                        }
+
+                        if !search_status.is_empty() {
+                            tp.text(
+                                Pos2::new(search_rect.right() + 10.0, search_rect.center().y),
+                                Align2::LEFT_CENTER,
+                                search_status.clone(),
+                                FontId::proportional(11.5),
+                                theme::TEXT_DIM,
+                            );
+                        }
 
                         // Right-side quick actions.
                         let action_w = 74.0;
@@ -941,13 +1053,15 @@ impl InfinityTerminal {
                                         font_type: FontId::monospace(self_font_size),
                                     });
                                     let view = TerminalView::new(&mut child, backend)
-                                        .set_focus(focus)
+                                        .set_focus(focus && !search_open)
                                         .set_theme(terminal_theme(&self_fg, &self_bg))
                                         .set_font(font)
                                         .set_size(inner_rect.size());
                                     let response = child.add(view);
                                     let mut cm_copy = false;
                                     let mut cm_paste = false;
+                                    let mut cm_copy_all = false;
+                                    let mut cm_clear = false;
                                     let mut cm_new_tab = false;
                                     response.context_menu(|ui| {
                                         if ui
@@ -964,6 +1078,14 @@ impl InfinityTerminal {
                                             cm_paste = true;
                                             ui.close_menu();
                                         }
+                                        if ui.button("Copy All Output").clicked() {
+                                            cm_copy_all = true;
+                                            ui.close_menu();
+                                        }
+                                        if ui.button("Clear Scrollback").clicked() {
+                                            cm_clear = true;
+                                            ui.close_menu();
+                                        }
                                         ui.separator();
                                         if ui.button("New Tab").clicked() {
                                             cm_new_tab = true;
@@ -975,6 +1097,12 @@ impl InfinityTerminal {
                                     }
                                     if cm_paste {
                                         pasted = true;
+                                    }
+                                    if cm_copy_all {
+                                        copied_all = true;
+                                    }
+                                    if cm_clear {
+                                        clear_scrollback = true;
                                     }
                                     if cm_new_tab {
                                         new_tab = true;
@@ -1096,7 +1224,7 @@ impl InfinityTerminal {
                             }
                             popup.label(
                                 egui::RichText::new(
-                                    "New tab: Ctrl+Shift+T  |  Close: Ctrl+Shift+W\nCopy: Ctrl+Shift+C  |  Paste: Ctrl+Shift+V",
+                                    "New tab: Ctrl+Shift+T  |  Close: Ctrl+Shift+W\nCopy: Ctrl+Shift+C  |  Paste: Ctrl+Shift+V\nSearch: Ctrl+Shift+F  |  Clear scrollback: Ctrl+Shift+K\nScroll: Shift+PageUp / Shift+PageDown",
                                 )
                                 .size(10.5)
                                 .color(theme::TEXT_DIM),
@@ -1125,6 +1253,42 @@ impl InfinityTerminal {
                     if !text.is_empty() {
                         write_clipboard(&text);
                     }
+                }
+            }
+        }
+        self.search_query = search_query;
+        if let Some(q) = search_requested {
+            let count = if let Some(tab) = self.tabs.get_mut(self.active) {
+                if let Some(backend) = tab.backend.as_mut() {
+                    backend.search_scrollback(&q)
+                } else {
+                    0
+                }
+            } else {
+                0
+            };
+            self.search_status = if q.is_empty() {
+                String::new()
+            } else if count == 0 {
+                "No matches".to_string()
+            } else {
+                format!("{count} matching line(s)")
+            };
+        }
+        if copied_all {
+            if let Some(tab) = self.tabs.get_mut(self.active) {
+                if let Some(backend) = tab.backend.as_ref() {
+                    let text = backend.scrollback_content();
+                    if !text.is_empty() {
+                        write_clipboard(&text);
+                    }
+                }
+            }
+        }
+        if clear_scrollback {
+            if let Some(tab) = self.tabs.get_mut(self.active) {
+                if let Some(backend) = tab.backend.as_mut() {
+                    backend.process_command(BackendCommand::ClearScrollback);
                 }
             }
         }
