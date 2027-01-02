@@ -1429,6 +1429,13 @@ desktop_watchdog() {
       _dw_running=1; break
     done
     if [ "$_dw_running" = 1 ]; then sleep 2; continue; fi
+    if [ -z "$_dw_sock" ]; then
+      _dw_sock="$(wayland_socket_name 2>/dev/null)" || _dw_sock=""
+    fi
+    if [ -z "$_dw_sock" ]; then
+      sleep 1
+      continue
+    fi
     log "desktop watchdog: starting infinity-desktop (${_dw_sock})"
     _dw_start="$(date +%s)"
     start_compositor_cmd env "WAYLAND_DISPLAY=${_dw_sock}" infinity-desktop \
@@ -1483,7 +1490,7 @@ run_compositor() {
     if [ "$name" = "labwc" ]; then
       wl_sock=""
       i=0
-      while [ "$i" -lt 40 ]; do
+      while [ "$i" -lt 150 ]; do
         wl_sock="$(wayland_socket_name)" && break
         wl_sock=""
         i=$((i + 1))
