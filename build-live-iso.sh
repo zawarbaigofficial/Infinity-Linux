@@ -2090,9 +2090,9 @@ install_grub_assets() {
     chroot "$ROOTFS" ffmpeg -y -i /tmp/grub_art_work/BootScreen.jpeg -frames:v 1 /tmp/grub_art_work/bootscreen.png >/dev/null 2>&1 \
         || die "Failed JPEG->PNG conversion for BootScreen.jpeg"
 
-    # Generate UI selection highlight slice (64x40 dark translucent cyan PNG)
+    # Generate UI selection highlight slice (64x40 translucent cyan PNG so baked bar glow shows through)
     log "Generating GRUB menu selection slice (select_c.png)..."
-    chroot "$ROOTFS" ffmpeg -y -f lavfi -i "color=c=0x14425e@0.85:s=64x40,format=rgba" -frames:v 1 /tmp/grub_art_work/select_c.png >/dev/null 2>&1 \
+    chroot "$ROOTFS" ffmpeg -y -f lavfi -i "color=c=0x1a4a66@0.60:s=64x40,format=rgba" -frames:v 1 /tmp/grub_art_work/select_c.png >/dev/null 2>&1 \
         || die "Failed generating select_c.png slice"
 
     # Optional resolution check via ffprobe if present in rootfs
@@ -2131,6 +2131,15 @@ install_grub_assets() {
     # Install unicode.pf2
     cp "$font_src" "$ROOTFS/boot/grub/fonts/unicode.pf2"
 
+    log "Generating GRUB theme font (infinity-sans-21.pf2)..."
+    local ttf_src="$ROOTFS/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+    [[ -f "$ttf_src" ]] || die "DejaVuSans.ttf missing at $ttf_src (ensure fonts-dejavu-core is installed)"
+    chroot "$ROOTFS" grub-mkfont -s 21 -o /tmp/grub_art_work/infinity-sans-21.pf2 /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf \
+        || die "Failed generating infinity-sans-21.pf2 font"
+    [[ -s "$work_dir/infinity-sans-21.pf2" ]] || die "Generated font $work_dir/infinity-sans-21.pf2 is missing or empty"
+    cp "$work_dir/infinity-sans-21.pf2" "$ROOTFS/boot/grub/fonts/infinity-sans-21.pf2"
+    cp "$work_dir/infinity-sans-21.pf2" "$rootfs_backup/infinity-sans-21.pf2"
+
     # Install custom menu script 09_infinity
     cp "$custom_entry_src" "$ROOTFS/etc/grub.d/09_infinity"
     chmod 0755 "$ROOTFS/etc/grub.d/09_infinity"
@@ -2149,7 +2158,7 @@ install_grub_assets() {
     set_grub_default_var "$grub_default_file" "GRUB_TIMEOUT_STYLE" "menu"
     set_grub_default_var "$grub_default_file" "GRUB_DISTRIBUTOR" "Infinity Linux"
     set_grub_default_var "$grub_default_file" "GRUB_THEME" "/boot/grub/themes/infinity/theme.txt"
-    set_grub_default_var "$grub_default_file" "GRUB_GFXMODE" "auto"
+    set_grub_default_var "$grub_default_file" "GRUB_GFXMODE" "1344x756,1280x720,1024x768,auto"
     set_grub_default_var "$grub_default_file" "GRUB_CMDLINE_LINUX_DEFAULT" "quiet splash loglevel=3 udev.log_priority=3 rd.udev.log_priority=3 vt.global_cursor_default=0 consoleblank=0"
     set_grub_default_var "$grub_default_file" "GRUB_DISABLE_OS_PROBER" "true"
 
@@ -2183,8 +2192,14 @@ make_grub_boot_images() {
     # GRUB 2.14 removed efi_uga; all_video/video_fb dropped for explicit drivers;
     # --install-modules is required to avoid embedding all modules (which causes BIOS core overflow);
     # output suppression removed so errors are visible in CI.
-    local efi_mods="part_gpt part_msdos iso9660 udf fat exfat ext2 search search_label search_fs_file search_fs_uuid configfile normal gfxmenu gfxterm png jpeg font efi_gop efifwsetup linux echo test true ls reboot halt"
-    local bios_mods="part_gpt part_msdos iso9660 udf fat exfat ext2 biosdisk search search_label search_fs_file search_fs_uuid configfile normal gfxmenu gfxterm png jpeg font vbe vga linux echo test true ls reboot halt"
+    # Note: gfxterm_background provides background_image command. ISO /boot/grub has no module directory,
+    # so every insmodded module + dependencies must be embedded. GRUB script has no || or && operator.
+    local efi_mods="part_gpt part_msdos iso9660 udf fat exfat ext2 search search_label search_fs_file search_fs_uuid configfile normal gfxmenu gfxterm gfxterm_background bitmap bitmap_scale video video_colors trig extcmd terminal bufio fshelp font png jpeg efi_gop efifwsetup linux relocator mmap boot datetime gettext crypto acpi echo test true ls reboot halt"
+    local bios_mods="part_gpt part_msdos iso9660 udf fat exfat ext2 biosdisk search search_label search_fs_file search_fs_uuid configfile normal gfxmenu gfxterm gfxterm_background bitmap bitmap_scale video video_colors trig extcmd terminal bufio fshelp font png jpeg vbe vga linux relocator mmap boot datetime gettext crypto acpi echo test true ls reboot halt"
+
+    chroot "$ROOTFS" grub-script-check /tmp/grub_img_build/grub-embed.cfg || die "grub-embed.cfg syntax validation failed"
+    cp "$RUST_DIR/boot/grub/grub.cfg" "$work_dir/grub.cfg"
+    chroot "$ROOTFS" grub-script-check /tmp/grub_img_build/grub.cfg || die "grub.cfg syntax validation failed"
 
     # Build standalone EFI image (x86_64-efi)
     log "Running grub-mkstandalone for UEFI..."
@@ -2279,6 +2294,9 @@ assert_boot_layout() {
     # Verify boot environment files under ISO root
     if [[ ! -s "$ISO_ROOT/boot/grub/fonts/unicode.pf2" ]]; then
         die "GRUB font missing or empty: $ISO_ROOT/boot/grub/fonts/unicode.pf2"
+    fi
+    if [[ ! -s "$ISO_ROOT/boot/grub/fonts/infinity-sans-21.pf2" ]]; then
+        die "GRUB font missing or empty: $ISO_ROOT/boot/grub/fonts/infinity-sans-21.pf2"
     fi
     if [[ ! -s "$ISO_ROOT/EFI/BOOT/BOOTX64.EFI" ]]; then
         die "EFI bootloader missing or empty: $ISO_ROOT/EFI/BOOT/BOOTX64.EFI"
@@ -2435,6 +2453,7 @@ build_iso() {
   cp "${RUST_DIR}/boot/grub/grub.cfg" "${ISO_ROOT}/boot/grub/grub.cfg"
   cp -a "${ROOTFS}/boot/grub/themes/infinity/." "${ISO_ROOT}/boot/grub/themes/infinity/"
   cp "${ROOTFS}/boot/grub/fonts/unicode.pf2" "${ISO_ROOT}/boot/grub/fonts/unicode.pf2"
+  cp "${ROOTFS}/boot/grub/fonts/infinity-sans-21.pf2" "${ISO_ROOT}/boot/grub/fonts/infinity-sans-21.pf2"
   make_grub_boot_images
   assert_boot_layout
 
