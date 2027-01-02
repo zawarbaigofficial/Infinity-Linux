@@ -1214,17 +1214,36 @@ impl DesktopApp {
         let is_hovered = response.hovered();
 
         if is_selected || is_hovered {
-            let fill_color = if is_selected {
-                self.prefs.accent.linear_multiply(0.35)
+            let inset = rect.shrink(3.0);
+            ui.painter().rect_filled(
+                inset.translate(Vec2::new(0.0, 2.0)),
+                egui::Rounding::same(16.0),
+                Color32::from_black_alpha(70),
+            );
+            let fill = if is_selected {
+                let a = self.prefs.accent;
+                Color32::from_rgba_unmultiplied(
+                    ((255u16 + a.r() as u16) / 2) as u8,
+                    ((255u16 + a.g() as u16) / 2) as u8,
+                    ((255u16 + a.b() as u16) / 2) as u8,
+                    64,
+                )
             } else {
-                self.prefs.accent.linear_multiply(0.15)
+                Color32::from_white_alpha(26)
             };
-            let stroke_color = if is_selected {
-                self.prefs.accent
-            } else {
-                self.prefs.accent.linear_multiply(0.5)
-            };
-            ui.painter().rect(rect, egui::Rounding::same(8.0), fill_color, Stroke::new(1.0, stroke_color));
+            let stroke = Stroke::new(
+                1.0,
+                Color32::from_white_alpha(if is_selected { 90 } else { 50 }),
+            );
+            ui.painter().rect(inset, egui::Rounding::same(16.0), fill, stroke);
+            let highlight_alpha = if is_selected { 110 } else { 60 };
+            ui.painter().line_segment(
+                [
+                    Pos2::new(inset.min.x + 16.0, inset.min.y + 1.0),
+                    Pos2::new(inset.max.x - 16.0, inset.min.y + 1.0),
+                ],
+                Stroke::new(1.0, Color32::from_white_alpha(highlight_alpha)),
+            );
         }
 
         let (name, subtitle, icon_info) = self.item_display(&item.key);
@@ -1290,6 +1309,19 @@ impl DesktopApp {
         let text_y = snap_to_pixel(icon_top_y + icon_sz + 6.0, ppp);
         let text_pos = Pos2::new(text_x, text_y);
 
+        let pill_w = galley.rect.width() + 16.0;
+        let pill_h = galley.rect.height() + 6.0;
+        let pill_x = (clamped_left - 8.0).clamp(screen.min.x + 2.0, (screen.max.x - 2.0 - pill_w).max(screen.min.x + 2.0));
+        let pill_y = text_y - 3.0;
+        let pill_rect = Rect::from_min_size(Pos2::new(pill_x, pill_y), Vec2::new(pill_w, pill_h));
+        let pill_radius = (pill_h / 2.0).min(10.0);
+        ui.painter().rect(
+            pill_rect,
+            egui::Rounding::same(pill_radius),
+            Color32::from_black_alpha(105),
+            Stroke::new(1.0, Color32::from_white_alpha(if is_selected { 36 } else { 18 })),
+        );
+
         let shadow_pos = Pos2::new(text_pos.x, text_pos.y + 1.0 / ppp);
         ui.painter().galley(shadow_pos, galley.clone(), Color32::from_black_alpha(160));
         ui.painter().galley(text_pos, galley, Color32::WHITE);
@@ -1304,11 +1336,18 @@ impl DesktopApp {
                 Pos2::new(rect.max.x - handle_sz - 2.0, rect.max.y - handle_sz - 2.0),
                 Vec2::splat(handle_sz),
             );
-            ui.painter().rect(
-                handle_rect,
-                egui::Rounding::same(3.0),
-                self.prefs.accent,
-                Stroke::new(1.0, Color32::WHITE),
+            let center = handle_rect.center();
+            ui.painter().circle_filled(center + Vec2::new(0.0, 1.0), 8.0, Color32::from_black_alpha(80));
+            ui.painter().circle_filled(center, 8.0, Color32::from_white_alpha(200));
+            ui.painter().circle_stroke(center, 8.0, Stroke::new(1.5, self.prefs.accent));
+            let grip_stroke = Stroke::new(1.2, Color32::from_rgba_unmultiplied(27, 34, 48, 180));
+            ui.painter().line_segment(
+                [center + Vec2::new(-3.0, 1.0), center + Vec2::new(1.0, -3.0)],
+                grip_stroke,
+            );
+            ui.painter().line_segment(
+                [center + Vec2::new(-1.0, 3.0), center + Vec2::new(3.0, -1.0)],
+                grip_stroke,
             );
 
             let handle_resp = ui.interact(handle_rect, egui::Id::new(("resize", &item.key)), egui::Sense::click_and_drag());
@@ -1420,7 +1459,7 @@ impl DesktopApp {
                         let (rect, resp) = ui.allocate_exact_size(egui::vec2(272.0, 34.0), egui::Sense::click());
                         let hovered = resp.hovered();
                         if hovered {
-                            ui.painter().rect_filled(rect, 6.0, pal.menu_hover);
+                            ui.painter().rect_filled(rect, 10.0, pal.menu_hover);
                         }
                         let icon_center = Pos2::new(rect.min.x + 18.0, rect.center().y);
                         if let Some(tex) = tex {
@@ -1550,7 +1589,7 @@ impl DesktopApp {
                                 for (label, path_val) in quick_paths {
                                     let (rect, resp) = ui.allocate_exact_size(ui.fonts(|f| f.layout_no_wrap(label.clone(), egui::FontId::proportional(12.0), pal.text)).size() + egui::vec2(12.0, 6.0), egui::Sense::click());
                                     if resp.hovered() {
-                                        ui.painter().rect_filled(rect, 4.0, pal.menu_hover);
+                                        ui.painter().rect_filled(rect, 10.0, pal.menu_hover);
                                     }
                                     ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(12.0), pal.text);
                                     if resp.clicked() {
@@ -1851,14 +1890,14 @@ fn main() -> eframe::Result<()> {
     // stays TASKBAR_H-aware so nothing hides under the pill.
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("Infinity OS Desktop")
+            .with_title("Infinity Linux Desktop")
             .with_app_id("infinity-desktop")
             .with_decorations(false)
             .with_inner_size([1366.0, 768.0]),
         ..Default::default()
     };
     eframe::run_native(
-        "Infinity OS Desktop",
+        "Infinity Linux Desktop",
         options,
         Box::new(|cc| {
             log("native desktop ready");
