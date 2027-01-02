@@ -28,7 +28,8 @@
     <!-- Server-side titlebars, so every app window gets minimize, maximize
          and close buttons even when the app draws no client decoration. -->
     <decoration>server</decoration>
-    <gap>0</gap>
+    <!-- Hyprland-style gap for movement/snap; Settings wm_gap_px/wm_tiling_gaps override. -->
+    <gap>8</gap>
     <adaptiveSync>no</adaptiveSync>
     <xwaylandPersistence>yes</xwaylandPersistence>
   </core>
@@ -41,7 +42,7 @@
 
   <theme>
     <name>Infinity</name>
-    <cornerRadius>10</cornerRadius>
+    <cornerRadius>12</cornerRadius>
     <keepBorder>yes</keepBorder>
     <!-- Keep the titlebar (and its buttons) when a window is maximized. -->
     <maximizedDecoration>titlebar</maximizedDecoration>
@@ -56,7 +57,7 @@
   </theme>
 
   <!-- Window switcher: Alt+Tab / Alt+Shift+Tab with live thumbnails. -->
-  <windowSwitcher show="yes" preview="yes" style="thumbnail" outlines="yes" />
+  <windowSwitcher show="yes" preview="yes" style="thumbnail" outlines="yes" unshade="yes" order="focus" />
 
   <!-- Click a window to focus and raise it (the desktop background lives in
        the always-on-bottom layer and ignores focus requests, so it is never
@@ -66,12 +67,23 @@
     <raiseOnFocus>yes</raiseOnFocus>
   </focus>
 
+  <!-- Edge and corner snapping with visual overlay and top-edge maximize. -->
+  <snapping>
+    <range inner="16" outer="16" />
+    <cornerRange>50</cornerRange>
+    <overlay enabled="yes">
+      <delay inner="250" outer="250" />
+    </overlay>
+    <topMaximize>yes</topMaximize>
+  </snapping>
+
   <!-- Bottom strip for the taskbar. App windows (including maximized ones)
        stay above this strip and never cover the taskbar. -->
   <margin top="0" bottom="@TASKBAR_H@" left="0" right="0" />
 
   <!-- Four workspaces: Super+1..4 switches, Super+Shift+1..4 moves a window. -->
   <desktops number="4">
+    <popupTime>700</popupTime>
     <names>
       <name>Main</name>
       <name>Work</name>
@@ -156,6 +168,47 @@
     <keybind key="W-S-2"><action name="SendToDesktop" to="2" follow="false" /></keybind>
     <keybind key="W-S-3"><action name="SendToDesktop" to="3" follow="false" /></keybind>
     <keybind key="W-S-4"><action name="SendToDesktop" to="4" follow="false" /></keybind>
+
+    <!-- Shift variants because W-f/W-v/W-h/W-space are already taken; labwc has no float state (float=UnsetFullscreen+UnSnap). -->
+    <keybind key="W-S-h"><action name="ToggleSnapToEdge" direction="up" /></keybind>
+    <keybind key="W-S-v"><action name="ToggleSnapToEdge" direction="left" /></keybind>
+    <keybind key="W-S-f"><action name="ToggleFullscreen" /></keybind>
+    <keybind key="W-S-space"><action name="UnsetFullscreen" /><action name="UnSnap" /></keybind>
+    <keybind key="W-c"><action name="ToggleSnapToEdge" direction="center" /></keybind>
+
+    <!-- Relative window movement and vim-style window cycling (labwc has no tiling engine). -->
+    <keybind key="W-S-Left"><action name="MoveRelative" x="-32" y="0" /></keybind>
+    <keybind key="W-S-Right"><action name="MoveRelative" x="32" y="0" /></keybind>
+    <keybind key="W-S-Up"><action name="MoveRelative" x="0" y="-32" /></keybind>
+    <keybind key="W-S-Down"><action name="MoveRelative" x="0" y="32" /></keybind>
+    <keybind key="W-j"><action name="NextWindowImmediate" /></keybind>
+    <keybind key="W-k"><action name="PreviousWindowImmediate" /></keybind>
+
+    <!-- Cycle focus; no spatial focus in labwc. -->
+    <keybind key="W-A-Left"><action name="PreviousWindowImmediate" /></keybind>
+    <keybind key="W-A-Right"><action name="NextWindowImmediate" /></keybind>
+    <keybind key="W-A-Up"><action name="PreviousWindowImmediate" /></keybind>
+    <keybind key="W-A-Down"><action name="NextWindowImmediate" /></keybind>
+
+    <!-- Relative window resizing. -->
+    <keybind key="W-C-S-Left"><action name="ResizeRelative" left="0" right="-32" top="0" bottom="0" /></keybind>
+    <keybind key="W-C-S-Right"><action name="ResizeRelative" left="0" right="32" top="0" bottom="0" /></keybind>
+    <keybind key="W-C-S-Up"><action name="ResizeRelative" left="0" right="0" top="0" bottom="-32" /></keybind>
+    <keybind key="W-C-S-Down"><action name="ResizeRelative" left="0" right="0" top="0" bottom="32" /></keybind>
+
+    <!-- Workspace navigation, window movement, pinning, and same-app window switching. -->
+    <keybind key="W-bracketleft"><action name="GoToDesktop" to="left" wrap="yes" /></keybind>
+    <keybind key="W-bracketright"><action name="GoToDesktop" to="right" wrap="yes" /></keybind>
+    <keybind key="W-S-bracketleft"><action name="SendToDesktop" to="left" follow="false" /></keybind>
+    <keybind key="W-S-bracketright"><action name="SendToDesktop" to="right" follow="false" /></keybind>
+    <keybind key="W-C-1"><action name="SendToDesktop" to="1" follow="true" /></keybind>
+    <keybind key="W-C-2"><action name="SendToDesktop" to="2" follow="true" /></keybind>
+    <keybind key="W-C-3"><action name="SendToDesktop" to="3" follow="true" /></keybind>
+    <keybind key="W-C-4"><action name="SendToDesktop" to="4" follow="true" /></keybind>
+    <keybind key="W-t"><action name="ToggleAlwaysOnTop" /></keybind>
+    <keybind key="W-S-t"><action name="ToggleOmnipresent" /></keybind>
+    <keybind key="A-grave"><action name="NextWindow" identifier="current" /></keybind>
+    <keybind key="A-S-grave"><action name="PreviousWindow" identifier="current" /></keybind>
   </keyboard>
 
   <windowRules>
@@ -229,6 +282,23 @@
 
     <!-- Quick settings panel: right side above the taskbar. -->
     <windowRule identifier="infinity-quick">
+      <serverDecoration>no</serverDecoration>
+      <skipTaskbar>yes</skipTaskbar>
+      <skipWindowSwitcher>yes</skipWindowSwitcher>
+      <fixedPosition>yes</fixedPosition>
+      <action name="MoveTo" x="@X_QUICK@" y="@Y_QUICK@" />
+      <action name="ResizeTo" width="@QUICK_W@" height="@QUICK_H@" />
+      <action name="If">
+        <query omnipresent="no" />
+        <then>
+          <action name="ToggleAlwaysOnTop" />
+          <action name="ToggleOmnipresent" />
+        </then>
+      </action>
+      <action name="Raise" />
+    </windowRule>
+    <!-- Hidden tray icons overflow: same geometry as quick settings. -->
+    <windowRule identifier="infinity-tray">
       <serverDecoration>no</serverDecoration>
       <skipTaskbar>yes</skipTaskbar>
       <skipWindowSwitcher>yes</skipWindowSwitcher>
