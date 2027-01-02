@@ -935,18 +935,68 @@ XDG_VIDEOS_DIR="$HOME/Videos"
 EOF
 
   # Green/red "pro Linux" terminal: user@Infinitylinux in red, the rest of the
-  # prompt and command output in green.
+  # prompt, command output, OSC133 shell integration, exit codes, and history for AI agents.
   mkdir -p "${ROOTFS}/etc/profile.d"
   cat > "${ROOTFS}/etc/profile.d/infinity-shell.sh" <<'SHELLEOF'
 # Infinity OS shell look: red user@host, green path and green file colours.
 if [ -n "${BASH_VERSION:-}" ]; then
-  _inf_r='\[\e[1;31m\]'
-  _inf_g='\[\e[1;32m\]'
-  _inf_0='\[\e[0m\]'
-  PS1="${_inf_r}\\u@Infinitylinux${_inf_0}:${_inf_g}\\w${_inf_0}\\$ "
-  unset _inf_r _inf_g _inf_0
+  case $- in
+    *i*)
+      _inf_started=
+      _inf_prompt() {
+        local _inf_exit=$?
+        hash -r
+        history -a 2>/dev/null
+        local _inf_r='\[\e[1;31m\]'
+        local _inf_g='\[\e[1;32m\]'
+        local _inf_0='\[\e[0m\]'
+        local _inf_b=""
+        if [ "${INFINITY_TERMINAL:-}" = "1" ] || [ "${TERM_PROGRAM:-}" = "InfinityTerminal" ]; then
+          if [ -n "$_inf_started" ]; then
+            printf '\e]133;D;%s\e\\' "$_inf_exit"
+          else
+            _inf_started=1
+          fi
+          local _inf_pwd="$PWD"
+          _inf_pwd="${_inf_pwd//\%/%25}"
+          _inf_pwd="${_inf_pwd// /%20}"
+          _inf_pwd="${_inf_pwd//#/%23}"
+          printf '\e]7;file://%s%s\e\\' "${HOSTNAME:-}" "$_inf_pwd"
+          local _inf_title="$PWD"
+          if [ -n "${HOME:-}" ]; then
+            case "$_inf_title" in
+              "$HOME") _inf_title="~" ;;
+              "$HOME"/*) _inf_title="~${_inf_title#$HOME}" ;;
+            esac
+          fi
+          printf '\e]0;%s\e\\' "$_inf_title"
+          printf '\e]133;A\e\\'
+          _inf_b='\[\e]133;B\a\]'
+        fi
+        local _inf_exit_str=""
+        if [ "$_inf_exit" -ne 0 ]; then
+          _inf_exit_str="${_inf_r} [exit ${_inf_exit}]${_inf_0}"
+        fi
+        PS1="${_inf_r}\\u@Infinitylinux${_inf_0}:${_inf_g}\\w${_inf_0}${_inf_exit_str}\\$ ${_inf_b}"
+      }
+      if [ "${INFINITY_TERMINAL:-}" = "1" ] || [ "${TERM_PROGRAM:-}" = "InfinityTerminal" ]; then
+        PS0='\[\e]133;C\a\]'
+      fi
+      shopt -s histappend checkwinsize
+      HISTSIZE=50000
+      HISTFILESIZE=100000
+      HISTCONTROL=ignoredups:ignorespace
+      export HISTSIZE HISTFILESIZE HISTCONTROL
+      ;;
+  esac
 fi
 export LS_COLORS='di=01;32:ln=01;32:ex=01;32:so=01;32:pi=32:*.txt=32:*.md=32:*.conf=32:*.sh=32:*.rs=32:*.py=32:*.json=32:*.toml=32:*.tar=32:*.gz=32:*.zip=32'
+if [ "${INFINITY_TERMINAL:-}" = "1" ] || [ "${TERM_PROGRAM:-}" = "InfinityTerminal" ]; then
+  export COLORTERM=truecolor
+fi
+if [ -z "${LANG:-}" ] && [ -z "${LC_ALL:-}" ] && [ -z "${LC_CTYPE:-}" ]; then
+  export LANG=C.UTF-8
+fi
 alias ls='ls --color=auto'
 alias grep='grep --color=auto'
 alias ll='ls -lah --color=auto'
@@ -992,8 +1042,14 @@ case ":$PATH:" in *":/var/lib/flatpak/exports/bin:"*) ;; *) PATH="$PATH:/var/lib
 export PATH
 if [ -n "${BASH_VERSION:-}" ]; then
   case "${PROMPT_COMMAND:-}" in
-    *'hash -r'*) ;;
-    *) PROMPT_COMMAND="hash -r${PROMPT_COMMAND:+;$PROMPT_COMMAND}" ;;
+    *'_inf_prompt'*) ;;
+    *)
+      if [ -n "${PROMPT_COMMAND:-}" ]; then
+        PROMPT_COMMAND="_inf_prompt;$PROMPT_COMMAND"
+      else
+        PROMPT_COMMAND="_inf_prompt"
+      fi
+      ;;
   esac
 fi
 SHELLEOF
@@ -2289,11 +2345,13 @@ install_calamares_config() {
   # snapshot push 1f1e84e stored infinity-root-check.sh as 100644 (exec mode lost)
   # so checkout mode must not be trusted
   chmod +x "${dest}"/scripts/*.sh
-  [ -f "${RUST_DIR}/crates/infinity-desktop/assets/infinity-terminal.png" ] ||
-    die "Calamares logo asset missing (infinity-terminal.png)"
+  # Proper transparent Infinity logo committed with the branding.
+  # (infinity-terminal.png has an opaque white frame -- do not use it here.)
+  [ -f "${src}/branding/infinity/logo.png" ] ||
+    die "Calamares logo asset missing (installer/calamares/branding/infinity/logo.png)"
   [ -f "${RUST_DIR}/crates/infinity-desktop/assets/wallpapers/bloom.png" ] ||
     die "Calamares welcome asset missing (wallpapers/bloom.png)"
-  install -Dm0644 "${RUST_DIR}/crates/infinity-desktop/assets/infinity-terminal.png" \
+  install -Dm0644 "${src}/branding/infinity/logo.png" \
     "${dest}/branding/infinity/logo.png"
   install -Dm0644 "${RUST_DIR}/crates/infinity-desktop/assets/wallpapers/bloom.png" \
     "${dest}/branding/infinity/welcome.png"
