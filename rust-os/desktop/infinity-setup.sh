@@ -452,6 +452,54 @@ else
     printf 'GRUB_CMDLINE_LINUX_DEFAULT="%s"\n' "$DESIRED_PARAMS" > "$GRUB_FILE" || die "create grub config failed"
 fi
 
+# NOTE: runs before Calamares grubcfg/bootloader; do not verify grub.cfg here.
+# Align GRUB configuration, theme, and entry scripts inside chroot target
+log "Aligning GRUB configuration and theme in chroot..."
+
+# Ensure theme files exist in /boot/grub/themes/infinity
+if [ ! -d "/boot/grub/themes/infinity" ]; then
+    mkdir -p "/boot/grub/themes/infinity"
+fi
+
+if [ ! -f "/boot/grub/themes/infinity/theme.txt" ]; then
+    if [ -d "/usr/share/infinity/grub-theme" ]; then
+        log "Restoring GRUB theme files from /usr/share/infinity/grub-theme..."
+        cp -a "/usr/share/infinity/grub-theme/." "/boot/grub/themes/infinity/"
+    else
+        warn "GRUB theme backup not found; proceeding without custom theme."
+    fi
+fi
+
+# Ensure 09_infinity is executable and stock 10_linux is disabled (0644)
+if [ -f "/etc/grub.d/09_infinity" ]; then
+    chmod 0755 "/etc/grub.d/09_infinity"
+fi
+for stock_script in 10_linux 20_linux_xen 30_os-prober; do
+    if [ -f "/etc/grub.d/$stock_script" ]; then
+        chmod 0644 "/etc/grub.d/$stock_script"
+    fi
+done
+
+# Helper to merge GRUB settings in chroot
+set_chroot_grub_key() {
+    local key="$1"
+    local val="$2"
+    local file="/etc/default/grub"
+    [ -f "$file" ] || touch "$file"
+    if grep -q "^[[:space:]]*${key}=" "$file"; then
+        sed -i "s|^[[:space:]]*${key}=.*|${key}=\"${val}\"|" "$file"
+    else
+        echo "${key}=\"${val}\"" >> "$file"
+    fi
+}
+
+set_chroot_grub_key "GRUB_TIMEOUT" "5"
+set_chroot_grub_key "GRUB_TIMEOUT_STYLE" "menu"
+set_chroot_grub_key "GRUB_DISTRIBUTOR" "Infinity Linux"
+set_chroot_grub_key "GRUB_GFXMODE" "auto"
+set_chroot_grub_key "GRUB_THEME" "/boot/grub/themes/infinity/theme.txt"
+set_chroot_grub_key "GRUB_DISABLE_OS_PROBER" "true"
+
 # --- Initramfs BEFORE grub config ---
 command -v update-initramfs >/dev/null 2>&1 || die "update-initramfs not found"
 update-initramfs -u -k all || die "update-initramfs failed"
