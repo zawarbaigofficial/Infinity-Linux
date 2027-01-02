@@ -122,48 +122,79 @@ impl IconKind {
 
 fn icon_roots() -> Vec<String> {
     let home = crate::system::home_dir();
-    vec![
-        format!("{home}/.local/share/icons/hicolor"),
-        format!("{home}/.icons/hicolor"),
+    let mut roots = Vec::new();
+
+    // Hicolor and standard user/system theme directories
+    let mut explicit_bases = vec![
+        format!("{home}/.local/share/icons"),
+        format!("{home}/.icons"),
+        "/usr/share/icons".to_string(),
+        "/usr/local/share/icons".to_string(),
         format!("{home}/.local/share/flatpak/exports/share/icons"),
         "/var/lib/flatpak/exports/share/icons".to_string(),
-        "/usr/local/share/icons/hicolor".to_string(),
-    ]
-    .into_iter()
-    .chain(
-        std::env::var("XDG_DATA_DIRS")
-            .unwrap_or_default()
-            .split(':')
-            .filter(|d| d.starts_with('/'))
-            .map(|d| format!("{d}/icons/hicolor")),
-    )
-    .chain(ICON_ROOTS.iter().map(|s| s.to_string()))
-    .collect()
+    ];
+
+    if let Ok(xdg_data) = std::env::var("XDG_DATA_DIRS") {
+        for d in xdg_data.split(':') {
+            if d.starts_with('/') {
+                explicit_bases.push(format!("{d}/icons"));
+            }
+        }
+    }
+
+    for base in explicit_bases {
+        if !roots.contains(&format!("{base}/hicolor")) {
+            roots.push(format!("{base}/hicolor"));
+        }
+        if let Ok(entries) = std::fs::read_dir(&base) {
+            let mut sub_themes: Vec<String> = entries
+                .flatten()
+                .filter(|e| e.path().is_dir())
+                .map(|e| e.path().to_string_lossy().into_owned())
+                .filter(|path| path != &format!("{base}/hicolor"))
+                .collect();
+            sub_themes.sort();
+            for sub in sub_themes {
+                if !roots.contains(&sub) {
+                    roots.push(sub);
+                }
+            }
+        }
+    }
+
+    for root in ICON_ROOTS {
+        let s = root.to_string();
+        if !roots.contains(&s) {
+            roots.push(s);
+        }
+    }
+
+    roots
 }
 
 fn find_icon_file(name: &str) -> Option<Vec<u8>> {
     let name = name.trim();
-    if name.is_empty() || name.contains('/') {
+    if name.is_empty() {
         return None;
     }
-    for root in icon_roots() {
-        // Flatpak export layout: {root}/{name}.png (and hicolor subdir).
-        for path in [
-            format!("{root}/{name}.png"),
-            format!("{root}/hicolor/256x256/apps/{name}.png"),
-            format!("{root}/hicolor/128x128/apps/{name}.png"),
-            format!("{root}/hicolor/64x64/apps/{name}.png"),
-            format!("{root}/hicolor/48x48/apps/{name}.png"),
-        ] {
-            if let Ok(bytes) = std::fs::read(&path) {
+
+    // Handle direct paths
+    if name.contains('/') {
+        if name.starts_with('/') {
+            if let Ok(bytes) = std::fs::read(name) {
                 if !bytes.is_empty() {
                     return Some(bytes);
                 }
             }
-        }
-        for size in ICON_SIZES {
-            for sub in ["apps", "places", "devices", "categories", "status", "mimetypes"] {
-                let path = format!("{root}/{size}/{sub}/{name}.png");
+        } else {
+            let home = crate::system::home_dir();
+            for base in [
+                "/usr/share",
+                "/usr/local/share",
+                &format!("{home}/.local/share"),
+                &home,
+            ] {
+                let path = format!("{base}/{name}");
                 if let Ok(bytes) = std::fs::read(&path) {
                     if !bytes.is_empty() {
                         return Some(bytes);
@@ -171,18 +202,105 @@ fn find_icon_file(name: &str) -> Option<Vec<u8>> {
                 }
             }
         }
-        // SVG-only apps (much of hicolor scalable/apps).
-        for sub in ["apps", "places", "devices", "categories", "mimetypes"] {
-            let path = format!("{root}/scalable/{sub}/{name}.svg");
-            if let Ok(bytes) = std::fs::read(&path) {
-                if !bytes.is_empty() {
-                    return Some(bytes);
+        return None;
+    }
+
+    // Build variants
+    let mut variants = Vec::new();
+    let mut add_variant = |v: String| {
+        let v_clean = v.trim().to_string();
+        if !v_clean.is_empty() && !variants.contains(&v_clean) {
+            variants.push(v_clean.clone());
+            let lower = v_clean.to_lowercase();
+            if !variants.contains(&lower) {
+                variants.push(lower.clone());
+            }
+            let normalized = lower.replace(['_', ' '], "-");
+            if !variants.contains(&normalized) {
+                variants.push(normalized);
+            }
+        }
+    };
+
+    let base_name = name
+        .strip_suffix(".png")
+        .or_else(|| name.strip_suffix(".svg"))
+        .or_else(|| name.strip_suffix(".xpm"))
+        .or_else(|| name.strip_suffix(".jpg"))
+        .or_else(|| name.strip_suffix(".jpeg"))
+        .unwrap_or(name);
+
+    add_variant(name.to_string());
+    if base_name != name {
+        add_variant(base_name.to_string());
+    }
+
+    // Reverse-DNS progressive suffixes (org.mozilla.firefox -> mozilla.firefox -> firefox)
+    let parts: Vec<&str> = base_name.split('.').collect();
+    if parts.len() > 1 {
+        for i in 1..parts.len() {
+            add_variant(parts[i..].join("."));
+        }
+    }
+
+    let roots = icon_roots();
+    let subdirs = ["apps", "places", "devices", "categories", "status", "mimetypes"];
+    let scalable_subdirs = ["apps", "places", "devices", "categories", "mimetypes"];
+
+    // Search theme roots for each variant
+    for v in &variants {
+        for root in &roots {
+            // Flatpak / direct root files
+            for path in [
+                format!("{root}/{v}.png"),
+                format!("{root}/{v}.svg"),
+                format!("{root}/hicolor/256x256/apps/{v}.png"),
+                format!("{root}/hicolor/128x128/apps/{v}.png"),
+                format!("{root}/hicolor/64x64/apps/{v}.png"),
+                format!("{root}/hicolor/48x48/apps/{v}.png"),
+                format!("{root}/hicolor/scalable/apps/{v}.svg"),
+            ] {
+                if let Ok(bytes) = std::fs::read(&path) {
+                    if !bytes.is_empty() {
+                        return Some(bytes);
+                    }
+                }
+            }
+
+            // Standard sizes
+            for size in ICON_SIZES {
+                for sub in subdirs {
+                    let path = format!("{root}/{size}/{sub}/{v}.png");
+                    if let Ok(bytes) = std::fs::read(&path) {
+                        if !bytes.is_empty() {
+                            return Some(bytes);
+                        }
+                    }
+                }
+            }
+
+            // Scalable SVGs
+            for sub in scalable_subdirs {
+                let path = format!("{root}/scalable/{sub}/{v}.svg");
+                if let Ok(bytes) = std::fs::read(&path) {
+                    if !bytes.is_empty() {
+                        return Some(bytes);
+                    }
                 }
             }
         }
+    }
+
+    // Pixmaps, Snap paths
+    for v in &variants {
         for path in [
-            format!("{root}/{name}.svg"),
-            format!("{root}/hicolor/scalable/apps/{name}.svg"),
+            format!("/usr/share/pixmaps/{v}.png"),
+            format!("/usr/share/pixmaps/{v}.svg"),
+            format!("/usr/share/pixmaps/{v}.xpm"),
+            format!("/usr/share/pixmaps/{v}.jpg"),
+            format!("/usr/share/icons/{v}.png"),
+            format!("/snap/{v}/current/meta/gui/icon.png"),
+            format!("/var/lib/snapd/desktop/icons/{v}.png"),
         ] {
             if let Ok(bytes) = std::fs::read(&path) {
                 if !bytes.is_empty() {
@@ -191,68 +309,133 @@ fn find_icon_file(name: &str) -> Option<Vec<u8>> {
             }
         }
     }
-    for path in [
-        format!("/usr/share/pixmaps/{name}.png"),
-        format!("/usr/share/icons/{name}.png"),
-    ] {
-        if let Ok(bytes) = std::fs::read(&path) {
-            if !bytes.is_empty() {
-                return Some(bytes);
-            }
-        }
-    }
+
     None
 }
 
-/// Find the `Icon=` name from the `.desktop` entry of an application id.
-fn desktop_icon_name(app_id: &str) -> Option<String> {
+fn desktop_icon_name(app_id: &str, title: &str) -> Option<String> {
     let id = app_id.trim().to_lowercase();
-    if id.is_empty() {
-        return None;
-    }
+    let title_clean = title.trim().to_lowercase();
+
     let home = crate::system::home_dir();
-    let dirs = [
+    let mut dirs = vec![
+        format!("{home}/.local/share/applications"),
         "/usr/share/applications".to_string(),
         "/usr/local/share/applications".to_string(),
         "/var/lib/flatpak/exports/share/applications".to_string(),
-        format!("{home}/.local/share/applications"),
         format!("{home}/.local/share/flatpak/exports/share/applications"),
+        "/var/lib/snapd/desktop/applications".to_string(),
     ];
-    let dirs: Vec<&str> = dirs.iter().map(String::as_str).collect();
+
+    if let Ok(xdg_data_home) = std::env::var("XDG_DATA_HOME") {
+        dirs.push(format!("{xdg_data_home}/applications"));
+    }
+    if let Ok(xdg_data_dirs) = std::env::var("XDG_DATA_DIRS") {
+        for d in xdg_data_dirs.split(':') {
+            if d.starts_with('/') {
+                dirs.push(format!("{d}/applications"));
+            }
+        }
+    }
+
+    let mut best_icon: Option<String> = None;
+    let mut best_priority = 0; // 4: exact stem, 3: exact wmclass, 2: exact title, 1: partial stem
+
     for dir in dirs {
         let Ok(entries) = std::fs::read_dir(dir) else {
             continue;
         };
-        let mut files: Vec<std::path::PathBuf> = entries
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| p.extension().map(|e| e == "desktop").unwrap_or(false))
-            .collect();
-        files.sort();
-        let stem = |p: &std::path::Path| {
-            p.file_stem()
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().map(|e| e != "desktop").unwrap_or(true) {
+                continue;
+            }
+
+            let stem = path
+                .file_stem()
                 .map(|s| s.to_string_lossy().to_lowercase())
-                .unwrap_or_default()
-        };
-        let exact = files.iter().find(|p| stem(p) == id);
-        let partial = files.iter().find(|p| {
-            let s = stem(p);
-            s.len() >= 4 && id.len() >= 4 && (s.contains(&id) || id.contains(&s))
-        });
-        if let Some(path) = exact.or(partial) {
-            if let Ok(text) = std::fs::read_to_string(path) {
+                .unwrap_or_default();
+
+            // Quick check if file is worth reading completely based on stem
+            let is_stem_match = !id.is_empty() && stem == id;
+            let is_partial_match = !id.is_empty()
+                && stem.len() >= 4
+                && id.len() >= 4
+                && (stem.contains(&id) || id.contains(&stem));
+
+            if !is_stem_match && !is_partial_match && id.is_empty() && title_clean.is_empty() {
+                continue;
+            }
+
+            if let Ok(text) = std::fs::read_to_string(&path) {
+                let mut in_desktop_entry = false;
+                let mut icon_val = None;
+                let mut wmclass_val = None;
+                let mut name_val = None;
+
                 for line in text.lines() {
-                    if let Some(icon) = line.strip_prefix("Icon=") {
-                        let icon = icon.trim();
-                        if !icon.is_empty() {
-                            return Some(icon.to_string());
+                    let line = line.trim();
+                    if line.starts_with('[') && line.ends_with(']') {
+                        in_desktop_entry = line.eq_ignore_ascii_case("[Desktop Entry]");
+                        continue;
+                    }
+                    if !in_desktop_entry {
+                        continue;
+                    }
+
+                    if let Some(v) = line.strip_prefix("Icon=") {
+                        let v = v.trim();
+                        if !v.is_empty() {
+                            icon_val = Some(v.to_string());
+                        }
+                    } else if let Some(v) = line.strip_prefix("StartupWMClass=") {
+                        let v = v.trim().to_lowercase();
+                        if !v.is_empty() {
+                            wmclass_val = Some(v);
+                        }
+                    } else if let Some(v) = line.strip_prefix("Name=") {
+                        let v = v.trim().to_lowercase();
+                        if !v.is_empty() {
+                            name_val = Some(v);
+                        }
+                    }
+                }
+
+                if let Some(icon) = icon_val {
+                    let mut priority = 0;
+                    if is_stem_match {
+                        priority = 4;
+                    } else if let Some(ref wc) = wmclass_val {
+                        if !id.is_empty() && wc == &id {
+                            priority = 3;
+                        }
+                    }
+                    if priority == 0 {
+                        if !title_clean.is_empty() {
+                            if let Some(ref name) = name_val {
+                                if name == &title_clean {
+                                    priority = 2;
+                                }
+                            }
+                        }
+                    }
+                    if priority == 0 && is_partial_match {
+                        priority = 1;
+                    }
+
+                    if priority > best_priority {
+                        best_priority = priority;
+                        best_icon = Some(icon);
+                        if best_priority == 4 {
+                            return best_icon; // Max possible priority
                         }
                     }
                 }
             }
         }
     }
-    None
+
+    best_icon
 }
 
 fn decode_resized(bytes: &[u8], w: u32, h: u32) -> Option<ColorImage> {
@@ -314,9 +497,9 @@ fn decode_resized(bytes: &[u8], w: u32, h: u32) -> Option<ColorImage> {
         if opaque_count == 0 || (alpha_visible as f32 / total_pixels as f32) < 0.02 {
             return None;
         }
-        if (alpha_visible as f32 / total_pixels as f32) > 0.90 && (near_white_count as f32 / opaque_count as f32) > 0.98 {
-            return None;
-        }
+        // Near-white opaque icons are kept: a white glyph is correct on the
+        // dark glass taskbar (previously rejected, showing a black tile).
+        let _ = near_white_count;
     }
 
     Some(ColorImage::from_rgba_premultiplied(
@@ -470,7 +653,7 @@ impl IconSet {
         let names = self.desktop_names.get(&lookup_key).cloned().unwrap_or_else(|| {
             let mut names = Vec::new();
             if !app.is_empty() {
-                if let Some(icon) = desktop_icon_name(&app) {
+                if let Some(icon) = desktop_icon_name(&app, &title) {
                     names.push(icon);
                 }
                 names.push(app.clone());
