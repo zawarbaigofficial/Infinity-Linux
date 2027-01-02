@@ -27,7 +27,7 @@ use eframe::egui::{
 
 use infinity_desktop::apps::{
     self, app_entry, draw_wifi_bars, draw_wifi_glyph, icon_px, launch_desktop_app,
-    launch_external, paint_icon, AppId, DesktopApp, APPS, TASKBAR_H,
+    launch_external, paint_icon, paint_icon_named, AppId, DesktopApp, APPS, TASKBAR_H,
 };
 use infinity_desktop::icons::{IconKind, IconSet};
 use infinity_desktop::network::{self, NetworkSnapshot, WifiNetwork};
@@ -51,7 +51,7 @@ pub(crate) fn mark_taskbar() {
 /// Cached for one second so drawing code can call it freely.
 fn pal() -> theme::Palette {
     thread_local! {
-        static CACHE: std::cell::Cell<(u64, bool, bool, bool)> = const { std::cell::Cell::new((0, false, false, false)) };
+        static CACHE: std::cell::Cell<(u64, bool, bool, &'static str, bool)> = const { std::cell::Cell::new((0, false, false, "default", false)) };
     }
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -59,23 +59,36 @@ fn pal() -> theme::Palette {
         .unwrap_or(0);
     let is_tb = IS_TASKBAR.load(Ordering::Relaxed);
     CACHE.with(|c| {
-        let (at, light, smooth, tb) = c.get();
+        let (at, light, smooth, glass_str, tb) = c.get();
         if at != now || tb != is_tb {
             let prefs = system::load_prefs();
             let cur_smooth = prefs.smooth();
             let cur_light = if is_tb { prefs.taskbar_light() } else { prefs.menus_light() };
-            c.set((now, cur_light, cur_smooth, is_tb));
-            if is_tb && cur_smooth {
+            let glass_string = prefs.taskbar_glass.clone();
+            let glass_static: &'static str = match glass_string.as_str() {
+                "transparent" => "transparent",
+                "pink" => "pink",
+                "blue" => "blue",
+                "white" => "white",
+                "dark" => "dark",
+                "purple" => "purple",
+                "mint" => "mint",
+                _ => "default",
+            };
+            c.set((now, cur_light, cur_smooth, glass_static, is_tb));
+            let base = if is_tb && cur_smooth {
                 theme::smooth_palette(cur_light)
             } else {
                 theme::palette(cur_light)
-            }
+            };
+            theme::glass_palette(base, glass_static)
         } else {
-            if tb && smooth {
+            let base = if tb && smooth {
                 theme::smooth_palette(light)
             } else {
                 theme::palette(light)
-            }
+            };
+            theme::glass_palette(base, glass_str)
         }
     })
 }
@@ -133,15 +146,19 @@ where
             } else {
                 prefs.menus_light()
             };
-            if is_tb && prefs.smooth() {
-                theme::apply_palette(&cc.egui_ctx, &theme::smooth_palette(light));
+            let base = if is_tb && prefs.smooth() {
+                theme::smooth_palette(light)
             } else {
-                theme::apply_mode(&cc.egui_ctx, light);
-            }
+                theme::palette(light)
+            };
+            let glass_str = prefs.taskbar_glass.as_str();
+            let final_palette = theme::glass_palette(base, glass_str);
+            theme::apply_palette(&cc.egui_ctx, &final_palette);
             egui_extras::install_image_loaders(&cc.egui_ctx);
             Ok(Box::new(build(cc)) as Box<dyn eframe::App>)
         }),
     );
+
     if let Some(mode) = popup {
         let _ = fs::remove_file(apps::popup_pid_file(mode));
     }
@@ -450,6 +467,8 @@ struct TaskbarApp {
     desktop_scan: Instant,
     applied_light: bool,
     applied_smooth: bool,
+    applied_glass: String,
+    volume: Option<apps::VolumeState>,
     drag_key: Option<String>,
     drag_from: usize,
     drag_dx: f32,
@@ -477,6 +496,7 @@ impl TaskbarApp {
             });
         }
 
+        let applied_glass = prefs.taskbar_glass.clone();
         let applied_light = prefs.taskbar_light();
         let applied_smooth = prefs.smooth();
         let (clock, date) = system::clock_strings(&prefs);
@@ -505,6 +525,8 @@ impl TaskbarApp {
             desktop_scan: Instant::now(),
             applied_light,
             applied_smooth,
+            applied_glass,
+            volume: apps::volume_state(),
             drag_key: None,
             drag_from: 0,
             drag_dx: 0.0,
@@ -648,6 +670,10 @@ impl TaskbarApp {
                 open: false,
             });
         }
+        // Tray-hidden running apps live only in the ^ overflow popup
+        // (pinned apps always stay on the taskbar).
+        out.retain(|e| e.pin_key.is_empty() == false && self.pinned.contains(&e.pin_key)
+            || !self.prefs.tray_is_hidden(&e.app_id));
         out
     }
 
@@ -683,19 +709,60 @@ impl TaskbarApp {
                 Pos2::new(bar.right() - 16.0, bar.bottom() - 6.0),
             );
             let radius = pill.height() * 0.5;
-            // No shadow rects: offsets beyond the pill painted black bands
-            // over the wallpaper at the pill sides/bottom (hardware shots).
+
+            // Soft shadow beneath the pill, clipped within bar bounds
+            let shadow_rect1 = Rect::from_min_max(Pos2::new(pill.left() + 2.0, pill.top() + 4.0), Pos2::new(pill.right() - 2.0, pill.bottom() + 4.0)).intersect(bar);
+            let shadow_rect2 = Rect::from_min_max(Pos2::new(pill.left() + 2.0, pill.top() + 3.0), Pos2::new(pill.right() - 2.0, pill.bottom() + 3.0)).intersect(bar);
+            let shadow_rect3 = Rect::from_min_max(Pos2::new(pill.left() + 2.0, pill.top() + 2.0), Pos2::new(pill.right() - 2.0, pill.bottom() + 2.0)).intersect(bar);
+            p.rect_filled(shadow_rect1, Rounding::same(radius), Color32::from_black_alpha(14));
+            p.rect_filled(shadow_rect2, Rounding::same(radius), Color32::from_black_alpha(22));
+            p.rect_filled(shadow_rect3, Rounding::same(radius), Color32::from_black_alpha(32));
+
+            // Main fill
             p.rect_filled(pill, Rounding::same(radius), palette.panel_acrylic);
-            let hi_color = if palette.light { Color32::from_white_alpha(40) } else { Color32::from_white_alpha(18) };
+
+            // Gloss overlay on top portion
+            let gloss_height = pill.height() * 0.46;
+            let gloss_rect = Rect::from_min_max(
+                Pos2::new(pill.left() + 1.5, pill.top() + 1.5),
+                Pos2::new(pill.right() - 1.5, pill.top() + 1.5 + gloss_height),
+            );
+            let gloss_color = if palette.light { Color32::from_white_alpha(46) } else { Color32::from_white_alpha(30) };
+            p.rect_filled(
+                gloss_rect,
+                Rounding {
+                    nw: radius - 1.0,
+                    ne: radius - 1.0,
+                    sw: 2.0,
+                    se: 2.0,
+                },
+                gloss_color,
+            );
+
+            // Bright top edge line
+            let hi_color = Color32::from_white_alpha(90);
             p.line_segment(
-                [Pos2::new(pill.left() + radius, pill.top() + 1.5), Pos2::new(pill.right() - radius, pill.top() + 1.5)],
+                [Pos2::new(pill.left() + radius, pill.top() + 1.0), Pos2::new(pill.right() - radius, pill.top() + 1.0)],
                 Stroke::new(1.0, hi_color),
             );
+
+            // Inner stroke border
             p.rect_stroke(pill, Rounding::same(radius), Stroke::new(1.5, palette.border_strong));
+
+            // Faint bottom edge line
+            let lo_color = Color32::from_black_alpha(40);
+            p.line_segment(
+                [Pos2::new(pill.left() + radius, pill.bottom() - 1.0), Pos2::new(pill.right() - radius, pill.bottom() - 1.0)],
+                Stroke::new(1.0, lo_color),
+            );
+
             pill
         } else {
             p.rect_filled(bar, Rounding::ZERO, palette.panel_acrylic);
-            p.hline(bar.x_range(), bar.top(), Stroke::new(1.0, palette.border));
+            let gloss_rect = Rect::from_min_max(bar.left_top(), Pos2::new(bar.right(), bar.top() + bar.height() * 0.5));
+            p.rect_filled(gloss_rect, Rounding::ZERO, Color32::from_white_alpha(22));
+            p.hline(bar.x_range(), bar.top(), Stroke::new(1.0, Color32::from_white_alpha(90)));
+            p.hline(bar.x_range(), bar.bottom(), Stroke::new(1.0, palette.border));
             bar
         };
 
@@ -713,7 +780,8 @@ impl TaskbarApp {
         // Shrink icon slots when many apps are pinned/running so the group
         // never grows into the tray on the right.
         let fixed_w = 40.0 + if search_w > 0.0 { 6.0 + search_w + 12.0 } else { 10.0 };
-        let avail_w = (bar_rect.width() - 360.0 - fixed_w).max(120.0);
+        let tray_reserve = if self.prefs.tray_overflow { 396.0 } else { 360.0 };
+        let avail_w = (bar_rect.width() - tray_reserve - fixed_w).max(120.0);
         let app_slot = if entries.is_empty() {
             42.0
         } else {
@@ -729,31 +797,74 @@ impl TaskbarApp {
             (bar_rect.center().x - group_w / 2.0).max(bar_rect.left() + 24.0)
         };
 
-        // Start button: four modern panes in cyan / purple gradient tones.
+        // Start button: dynamic icon rendering based on self.prefs.start_icon
         let start_rect = Rect::from_center_size(Pos2::new(group_x + 20.0, center_y), Vec2::splat(40.0));
         let start_resp = ui.interact(start_rect, egui::Id::new("tb-start"), egui::Sense::click());
         if start_resp.hovered() || apps::popup_pid("start").is_some() {
             p.rect_filled(start_rect, Rounding::same(8.0), pal().elevated);
         }
         let s = start_rect.center();
-        let sq = 6.0;
-        let gap = 2.0;
-        let panes = [
-            (Vec2::new(-(sq + gap), -(sq + gap)), Color32::from_rgb(0x63, 0xE2, 0xFF)),
-            (Vec2::new(gap, -(sq + gap)), Color32::from_rgb(0x7D, 0xC8, 0xFF)),
-            (Vec2::new(-(sq + gap), gap), Color32::from_rgb(0x7A, 0x9C, 0xFF)),
-            (Vec2::new(gap, gap), Color32::from_rgb(0xB4, 0x7E, 0xFF)),
-        ];
-        for (off, color) in panes {
-            let r = Rect::from_min_size(s + off, Vec2::splat(sq));
-            p.rect_filled(r, Rounding::same(1.5), color);
+
+        match self.prefs.start_icon.as_str() {
+            "mac" => {
+                let col = pal().text;
+                let bg_col = pal().panel_acrylic;
+                let mac_center = s + Vec2::new(0.0, 1.0);
+                // Apple silhouette: main body circle + bite + leaf
+                p.circle_filled(mac_center + Vec2::new(0.0, 2.0), 6.5, col);
+                p.circle_filled(mac_center + Vec2::new(0.0, -1.0), 5.5, col);
+                // Leaf
+                p.circle_filled(mac_center + Vec2::new(2.5, -6.5), 2.0, col);
+                // Bite
+                p.circle_filled(mac_center + Vec2::new(5.0, 0.0), 3.5, bg_col);
+            }
+            "custom" if !self.prefs.start_icon_custom.is_empty() => {
+                let px = icon_px(ui.ctx(), start_rect);
+                if let Some(tex) = self.icons.texture_for_name(ui.ctx(), &self.prefs.start_icon_custom, px) {
+                    let img_rect = Rect::from_center_size(s, Vec2::splat(28.0));
+                    p.image(tex.id(), img_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                } else {
+                    // fallback to infinity if custom texture fails
+                    let inf_col = Color32::from_rgb(0x63, 0xE2, 0xFF);
+                    let glow_col = Color32::from_white_alpha(60);
+                    for off in [Vec2::new(-1.0, 0.0), Vec2::new(1.0, 0.0), Vec2::new(0.0, -1.0), Vec2::new(0.0, 1.0)] {
+                        p.text(s + off, Align2::CENTER_CENTER, "∞", FontId::proportional(30.0), glow_col);
+                    }
+                    p.text(s, Align2::CENTER_CENTER, "∞", FontId::proportional(30.0), inf_col);
+                }
+            }
+            "windows11" => {
+                let sq = 6.0;
+                let gap = 2.0;
+                let panes = [
+                    (Vec2::new(-(sq + gap), -(sq + gap)), Color32::from_rgb(0x63, 0xE2, 0xFF)),
+                    (Vec2::new(gap, -(sq + gap)), Color32::from_rgb(0x7D, 0xC8, 0xFF)),
+                    (Vec2::new(-(sq + gap), gap), Color32::from_rgb(0x7A, 0x9C, 0xFF)),
+                    (Vec2::new(gap, gap), Color32::from_rgb(0xB4, 0x7E, 0xFF)),
+                ];
+                for (off, color) in panes {
+                    let r = Rect::from_min_size(s + off, Vec2::splat(sq));
+                    p.rect_filled(r, Rounding::same(1.5), color);
+                }
+            }
+            _ => {
+                // Default / infinity
+                let inf_col = Color32::from_rgb(0x63, 0xE2, 0xFF);
+                let glow_col = Color32::from_white_alpha(60);
+                for off in [Vec2::new(-1.0, 0.0), Vec2::new(1.0, 0.0), Vec2::new(0.0, -1.0), Vec2::new(0.0, 1.0)] {
+                    p.text(s + off, Align2::CENTER_CENTER, "∞", FontId::proportional(30.0), glow_col);
+                }
+                p.text(s, Align2::CENTER_CENTER, "∞", FontId::proportional(30.0), inf_col);
+            }
         }
+
         if start_resp.clicked() {
             apps::toggle_popup("start", &["--start"]);
         }
         if start_resp.hovered() {
             start_resp.on_hover_text("Start");
         }
+
         let mut x = start_rect.right() + 6.0;
 
         // Search pill.
@@ -841,12 +952,13 @@ impl TaskbarApp {
                 .map(|id| app_entry(id).icon)
                 .unwrap_or_else(|| match entry.desktop.as_ref().map(|d| d.icon.as_str()) {
                     Some("infinity-clipboard") => IconKind::Clipboard,
+                    Some("infinity-terminal") | Some("utilities-terminal") => IconKind::Terminal,
                     Some("infinity-passwords") => IconKind::Passwords,
                     Some("infinity-installer") => IconKind::Installer,
                     Some("infinity-screenshot") => IconKind::Screenshot,
                     _ => IconKind::Generic,
                 });
-            paint_icon(ui, tile, tex.as_ref(), kind);
+            paint_icon_named(ui, tile, tex.as_ref(), kind, &entry.name);
             // Active window: wide accent pill. Running only: short accent pill.
             if active {
                 p.rect_filled(
@@ -1055,10 +1167,17 @@ impl TaskbarApp {
         // Volume glyph.
         let vol_rect = Rect::from_center_size(Pos2::new(right - 16.0, center_y), Vec2::splat(32.0));
         let vol_resp = ui.interact(vol_rect, egui::Id::new("tb-volume"), egui::Sense::click());
-        if vol_resp.hovered() || apps::popup_pid("quick").is_some() {
+        let vol_hovered = vol_resp.hovered();
+        let vol_popup_open = apps::popup_pid("quick").is_some();
+        if vol_hovered || vol_popup_open {
             p.rect_filled(vol_rect, Rounding::same(6.0), pal().elevated);
         }
         let vc = vol_rect.center();
+        let (vol_muted, vol_percent) = match self.volume {
+            Some(v) => (v.muted, v.percent),
+            None => (false, 0),
+        };
+        let speaker_color = if vol_muted { pal().text_dim.linear_multiply(0.5) } else { pal().text_dim };
         for seg in [
             (Vec2::new(-9.0, -2.0), Vec2::new(-5.0, -2.0)),
             (Vec2::new(-5.0, -2.0), Vec2::new(-1.0, -6.0)),
@@ -1067,9 +1186,37 @@ impl TaskbarApp {
             (Vec2::new(-5.0, 2.0), Vec2::new(-9.0, 2.0)),
             (Vec2::new(-9.0, 2.0), Vec2::new(-9.0, -2.0)),
         ] {
-            p.line_segment([vc + seg.0, vc + seg.1], Stroke::new(1.3, pal().text_dim));
+            p.line_segment([vc + seg.0, vc + seg.1], Stroke::new(1.3, speaker_color));
         }
-        p.circle_stroke(vc + Vec2::new(1.0, 0.0), 6.0, Stroke::new(1.2, pal().text_dim));
+        if !vol_muted && vol_percent > 0 {
+            let arcs = if vol_percent < 50 { 1 } else { 2 };
+            let arc_radii = [4.5, 7.5];
+            for i in 0..arcs {
+                let r = arc_radii[i];
+                let mut pts = Vec::new();
+                let steps = 6;
+                for s in 0..=steps {
+                    let angle = -std::f32::consts::FRAC_PI_4 + (s as f32 / steps as f32) * (std::f32::consts::FRAC_PI_2);
+                    pts.push(vc + Vec2::new(1.0 + angle.cos() * r, angle.sin() * r));
+                }
+                for w in pts.windows(2) {
+                    p.line_segment([w[0], w[1]], Stroke::new(1.2, pal().text_dim));
+                }
+            }
+        }
+        if vol_muted {
+            p.line_segment([vc + Vec2::new(-6.0, -6.0), vc + Vec2::new(6.0, 6.0)], Stroke::new(1.3, Color32::from_rgb(220, 100, 100)));
+        }
+        vol_resp.clone().on_hover_ui(|ui| {
+            ui.horizontal(|ui| {
+                let tip = match self.volume {
+                    Some(v) if v.muted => "Muted".to_string(),
+                    Some(v) => format!("Volume {}%", v.percent),
+                    None => "Volume".to_string(),
+                };
+                ui.label(tip);
+            });
+        });
         if vol_resp.clicked() {
             apps::toggle_popup("quick", &["--quick"]);
         }
@@ -1129,6 +1276,22 @@ impl TaskbarApp {
             wifi_resp.on_hover_text(tip);
         }
 
+        if self.prefs.tray_overflow {
+            let chevron_rect = Rect::from_center_size(Pos2::new(wifi_rect.left() - 18.0, center_y), Vec2::new(28.0, 32.0));
+            let chevron_resp = ui.interact(chevron_rect, egui::Id::new("tb-tray-overflow"), egui::Sense::click());
+            let chevron_open = apps::popup_pid("tray").is_some();
+            if chevron_resp.hovered() || chevron_open {
+                p.rect_filled(chevron_rect, Rounding::same(6.0), pal().elevated);
+            }
+            let cc = chevron_rect.center();
+            p.line_segment([cc + Vec2::new(-4.0, 2.0), cc + Vec2::new(0.0, -2.0)], Stroke::new(1.3, pal().text_dim));
+            p.line_segment([cc + Vec2::new(0.0, -2.0), cc + Vec2::new(4.0, 2.0)], Stroke::new(1.3, pal().text_dim));
+            chevron_resp.clone().on_hover_text("Show hidden icons");
+            if chevron_resp.clicked() {
+                apps::toggle_popup("tray", &["--tray"]);
+            }
+        }
+
         // Right-click on empty taskbar opens taskbar options menu.
         let secondary = ctx.input(|i| {
             i.pointer
@@ -1168,12 +1331,18 @@ impl eframe::App for TaskbarApp {
             self.prefs = system::load_prefs();
             let cur_light = self.prefs.taskbar_light();
             let cur_smooth = self.prefs.smooth();
-            if cur_light != self.applied_light || cur_smooth != self.applied_smooth {
+            if cur_light != self.applied_light || cur_smooth != self.applied_smooth
+                || self.prefs.taskbar_glass != self.applied_glass {
                 self.applied_light = cur_light;
                 self.applied_smooth = cur_smooth;
-                eprintln!("[InfinityTaskbar] style changed: light={} smooth={}", cur_light, cur_smooth);
-                if cur_smooth { theme::apply_palette(ctx, &theme::smooth_palette(cur_light)); } else { theme::apply_mode(ctx, cur_light); }
+                self.applied_glass = self.prefs.taskbar_glass.clone();
+                eprintln!("[InfinityTaskbar] style changed: light={} smooth={} glass={}", cur_light, cur_smooth, self.applied_glass);
+                let base_pal = if cur_smooth { theme::smooth_palette(cur_light) } else { theme::palette(cur_light) };
+                theme::apply_palette(ctx, &theme::glass_palette(base_pal, &self.applied_glass));
                 ctx.request_repaint();
+            }
+            if now % 2 == 0 {
+                self.volume = apps::volume_state();
             }
             let (clock, date) = system::clock_strings(&self.prefs);
             self.clock = clock;
@@ -1204,6 +1373,41 @@ impl eframe::App for TaskbarApp {
 // Start menu
 // ---------------------------------------------------------------------------
 
+fn load_avatar_texture(ctx: &egui::Context, path: &std::path::Path) -> Option<egui::TextureHandle> {
+    let meta = std::fs::metadata(path).ok()?;
+    if !(1..=(10 * 1024 * 1024)).contains(&meta.len()) {
+        return None;
+    }
+    let bytes = std::fs::read(path).ok()?;
+    let img = image::load_from_memory(&bytes).ok()?;
+    if img.width() > 8192 || img.height() > 8192 {
+        return None;
+    }
+    let side = img.width().min(img.height());
+    let x = (img.width() - side) / 2;
+    let y = (img.height() - side) / 2;
+    let cropped = img.crop_imm(x, y, side, side);
+    let resized = cropped.resize_exact(96, 96, image::imageops::FilterType::Triangle);
+    let mut rgba = resized.to_rgba8();
+    let radius = 48.0_f32;
+    for py in 0..96_u32 {
+        for px in 0..96_u32 {
+            let dx = (px as f32 + 0.5) - radius;
+            let dy = (py as f32 + 0.5) - radius;
+            let dist = (dx * dx + dy * dy).sqrt();
+            if dist >= radius {
+                rgba.get_pixel_mut(px, py).0[3] = 0;
+            } else if dist > radius - 1.0 {
+                let alpha_scale = (radius - dist).clamp(0.0, 1.0);
+                let px_mut = rgba.get_pixel_mut(px, py);
+                px_mut.0[3] = ((px_mut.0[3] as f32) * alpha_scale).round() as u8;
+            }
+        }
+    }
+    let color_img = egui::ColorImage::from_rgba_unmultiplied([96, 96], rgba.as_raw());
+    Some(ctx.load_texture("start-avatar", color_img, egui::TextureOptions::LINEAR))
+}
+
 struct StartApp {
     search: String,
     focus_search: bool,
@@ -1214,10 +1418,17 @@ struct StartApp {
     desktops: Vec<DesktopApp>,
     pinned: Vec<String>,
     expanded: bool,
+    identity: system::UserIdentity,
+    avatar_tex: Option<egui::TextureHandle>,
 }
 
 impl StartApp {
-    fn new(_cc: &eframe::CreationContext<'_>) -> Self {
+    fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        let identity = system::user_identity();
+        let avatar_tex = identity
+            .avatar_path
+            .as_deref()
+            .and_then(|p| load_avatar_texture(&cc.egui_ctx, p));
         Self {
             search: String::new(),
             focus_search: true,
@@ -1227,6 +1438,8 @@ impl StartApp {
             desktops: apps::scan_desktop_apps(),
             pinned: apps::load_pin_keys(),
             expanded: system::load_prefs().start_menu_expanded,
+            identity,
+            avatar_tex,
         }
     }
 }
@@ -1256,6 +1469,9 @@ impl eframe::App for StartApp {
         let accent = self.prefs.accent;
         let desktops = self.desktops.clone();
         let pinned = self.pinned.clone();
+        let identity_name = self.identity.display_name.clone();
+        let identity_user = self.identity.username.clone();
+        let avatar_tex = self.avatar_tex.clone();
         let matches = |name: &str, subtitle: &str| {
             query.is_empty()
                 || name.to_lowercase().contains(&query)
@@ -1297,7 +1513,7 @@ impl eframe::App for StartApp {
                 ui.add_space(8.0);
                 egui::ScrollArea::vertical()
                     .id_salt("start-scroll")
-                    .max_height(if self.expanded { 470.0 } else { 336.0 })
+                    .max_height(if self.expanded { 424.0 } else { 290.0 })
                     .auto_shrink([false, false])
                     .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
                     .show(ui, |ui| {
@@ -1336,7 +1552,7 @@ impl eframe::App for StartApp {
                                         .iter()
                                         .find(|(id, _)| *id == app.id)
                                         .and_then(|(_, t)| t.as_ref());
-                                    paint_icon(ui, icon_rect, tex, app.icon);
+                                    paint_icon_named(ui, icon_rect, tex, app.icon, app.name);
                                     ui.painter().text(
                                         Pos2::new(tile.center().x, tile.bottom() - 15.0),
                                         Align2::CENTER_CENTER,
@@ -1419,12 +1635,13 @@ impl eframe::App for StartApp {
                                         });
                                     let kind = match app.icon.as_str() {
                                         "infinity-clipboard" => IconKind::Clipboard,
+                                        "infinity-terminal" | "utilities-terminal" => IconKind::Terminal,
                                         "infinity-passwords" => IconKind::Passwords,
                                         "infinity-installer" => IconKind::Installer,
                                         "infinity-screenshot" => IconKind::Screenshot,
                                         _ => IconKind::Generic,
                                     };
-                                    paint_icon(ui, icon_rect, tex.as_ref(), kind);
+                                    paint_icon_named(ui, icon_rect, tex.as_ref(), kind, &app.name);
                                     let shown: String = if app.name.chars().count() > 16 {
                                         let mut t: String =
                                             app.name.chars().take(15).collect();
@@ -1483,6 +1700,58 @@ impl eframe::App for StartApp {
                     });
                 ui.add_space(6.0);
                 ui.separator();
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if let Some(tex) = avatar_tex.as_ref() {
+                        ui.add(egui::Image::new(tex).fit_to_exact_size(Vec2::new(36.0, 36.0)));
+                    } else {
+                        let (rect, _) = ui.allocate_exact_size(Vec2::new(36.0, 36.0), egui::Sense::hover());
+                        ui.painter().circle_filled(rect.center(), 18.0, accent);
+                        let initial = identity_name
+                            .chars()
+                            .next()
+                            .unwrap_or('?')
+                            .to_uppercase()
+                            .to_string();
+                        ui.painter().text(
+                            rect.center(),
+                            Align2::CENTER_CENTER,
+                            initial,
+                            FontId::proportional(15.0),
+                            Color32::WHITE,
+                        );
+                    }
+                    ui.add_space(6.0);
+                    ui.vertical(|ui| {
+                        let truncated_name = if identity_name.chars().count() > 28 {
+                            let mut s: String = identity_name.chars().take(28).collect();
+                            s.push('…');
+                            s
+                        } else {
+                            identity_name.clone()
+                        };
+                        ui.label(
+                            RichText::new(truncated_name)
+                                .strong()
+                                .size(13.0)
+                                .color(pal().text),
+                        );
+                        ui.label(
+                            RichText::new(format!("@{identity_user}"))
+                                .size(11.0)
+                                .color(pal().text_dim),
+                        );
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(
+                            RichText::new("Infinity Linux 1.0 Beta")
+                                .color(accent)
+                                .size(11.0),
+                        );
+                    });
+                });
+                ui.add_space(6.0);
+                ui.separator();
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     let btn_size = Vec2::new(86.0, 28.0);
@@ -1517,14 +1786,6 @@ impl eframe::App for StartApp {
                     }
                     ui.painter().text(r4.center(), Align2::CENTER_CENTER, if self.expanded { "Collapse" } else { "Expand" }, FontId::proportional(12.5), pal().text);
                     if resp4.clicked() { toggle_expanded = true; }
-
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(
-                            RichText::new("Infinity OS 1.0 Beta")
-                                .color(accent)
-                                .size(11.0),
-                        );
-                    });
                 });
                     });
                 });
@@ -1581,6 +1842,8 @@ struct QuickApp {
     net_busy: bool,
     bluetooth: Option<bool>,
     muted: Option<bool>,
+    volume: Option<apps::VolumeState>,
+    volume_dragging: bool,
     clock: String,
     date: String,
     battery: Option<u32>,
@@ -1606,6 +1869,8 @@ impl QuickApp {
             net_busy: false,
             bluetooth: apps::bluetooth_enabled(),
             muted: apps::volume_muted(),
+            volume: apps::volume_state(),
+            volume_dragging: false,
             clock,
             date,
             battery: battery.as_ref().and_then(|b| b.percent),
@@ -1670,6 +1935,9 @@ impl eframe::App for QuickApp {
             self.prefs = system::load_prefs();
             self.bluetooth = apps::bluetooth_enabled();
             self.muted = apps::volume_muted();
+            if !self.volume_dragging {
+                self.volume = apps::volume_state();
+            }
             let (clock, date) = system::clock_strings(&self.prefs);
             self.clock = clock;
             self.date = date;
@@ -1691,6 +1959,7 @@ impl eframe::App for QuickApp {
         let mut toggle_wifi: Option<bool> = None;
         let mut toggle_bt: Option<bool> = None;
         let mut toggle_mute: Option<bool> = None;
+        let mut volume_apply: Option<u32> = None;
         let mut toggle_theme: Option<bool> = None;
         let mut toggle_smooth: Option<bool> = None;
         let mut open_settings = false;
@@ -1760,11 +2029,50 @@ impl eframe::App for QuickApp {
                     }
                 }
 
-                if let Some(muted) = self.muted {
-                    let mute_label = if muted { "Unmute sound" } else { "Mute sound" };
-                    if menu_row(ui, mute_label, if muted { MenuIcon::VolumeMuted } else { MenuIcon::Volume }, None, Some(!muted), accent) {
-                        toggle_mute = Some(!muted);
+                let p = pal();
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Sound").strong().color(p.text));
+                    if let Some(vol) = self.volume {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(RichText::new(format!("{}%", vol.percent)).color(p.text_dim));
+                        });
                     }
+                });
+                ui.add_space(2.0);
+                if let Some(vol) = self.volume {
+                    let mut pct = vol.percent;
+                    let muted = vol.muted;
+                    ui.horizontal(|ui| {
+                        let mute_label = if muted { "Unmute" } else { "Mute" };
+                        if ui.button(mute_label).clicked() {
+                            toggle_mute = Some(!muted);
+                        }
+                        let old_width = ui.spacing_mut().slider_width;
+                        ui.spacing_mut().slider_width = 170.0;
+                        let slider = egui::Slider::new(&mut pct, 0..=100).show_value(false);
+                        let response = ui.add(slider);
+                        ui.spacing_mut().slider_width = old_width;
+
+                        if response.drag_started() {
+                            self.volume_dragging = true;
+                        }
+                        if response.changed() {
+                            if pct > 0 && muted {
+                                toggle_mute = Some(false);
+                            }
+                            self.volume = Some(apps::VolumeState { percent: pct, muted: if pct > 0 { false } else { muted } });
+                            if !self.volume_dragging {
+                                volume_apply = Some(pct);
+                            }
+                        }
+                        if response.drag_stopped() {
+                            self.volume_dragging = false;
+                            volume_apply = Some(pct);
+                        }
+                    });
+                } else {
+                    ui.label(RichText::new("No audio device or tool found (wpctl/pactl/amixer)").color(p.text_dim).size(11.0));
                 }
 
                 if menu_row(ui, "Dark theme", MenuIcon::Moon, None, Some(!self.prefs.light()), accent) {
@@ -1916,8 +2224,16 @@ impl eframe::App for QuickApp {
         }
         if let Some(target) = toggle_mute {
             self.muted = Some(target);
+            if let Some(v) = &mut self.volume {
+                v.muted = target;
+            }
             std::thread::spawn(move || {
                 apps::set_volume_muted(target);
+            });
+        }
+        if let Some(pct) = volume_apply {
+            std::thread::spawn(move || {
+                apps::set_volume(pct);
             });
         }
         if let Some(dark) = toggle_theme {
@@ -1956,6 +2272,325 @@ impl eframe::App for QuickApp {
         }
         if do_lock {
             apps::lock_screen();
+            close_self(ctx);
+        }
+    }
+}
+
+// System tray overflow popup. NOTE: StatusNotifierItem host is not
+// implemented (no watcher exists in this shell yet); this overflow is
+// window-list based: running/background apps, hide/show per app.
+struct GroupInfo {
+    app_id: String,
+    name: String,
+    icon_name: Option<String>,
+    window_count: usize,
+    all_minimized: bool,
+    first_window_id: u64,
+    first_window_minimized: bool,
+    is_hidden: bool,
+}
+
+struct TrayApp {
+    list: Option<WindowList>,
+    windows: Vec<WindowInfo>,
+    desktops: Vec<DesktopApp>,
+    icons: IconSet,
+    prefs: DesktopPrefs,
+    close: PopupClose,
+    last_sec: u64,
+}
+
+impl TrayApp {
+    pub fn new(_cc: &eframe::CreationContext<'_>) -> Self {
+        let list = WindowList::start();
+        let windows = if let Some(ref l) = list {
+            if let Ok(guard) = l.list.lock() {
+                guard.clone()
+            } else {
+                Vec::new()
+            }
+        } else {
+            Vec::new()
+        };
+        let desktops = apps::scan_desktop_apps();
+        let icons = IconSet::new();
+        let prefs = system::load_prefs();
+        let close = PopupClose::new();
+
+        Self {
+            list,
+            windows,
+            desktops,
+            icons,
+            prefs,
+            close,
+            last_sec: 0,
+        }
+    }
+}
+
+impl eframe::App for TrayApp {
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] { [0.0, 0.0, 0.0, 0.0] }
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.close.check(ctx) {
+            close_self(ctx);
+        }
+
+        if let Some(ref l) = self.list {
+            if let Ok(guard) = l.list.lock() {
+                self.windows = guard.clone();
+            }
+        }
+
+        let now_sec = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        if now_sec != self.last_sec {
+            self.last_sec = now_sec;
+            self.prefs = system::load_prefs();
+        }
+
+        ctx.request_repaint_after(Duration::from_millis(300));
+
+        let mut hidden_groups: Vec<GroupInfo> = Vec::new();
+        let mut bg_groups: Vec<GroupInfo> = Vec::new();
+
+        let mut app_windows: std::collections::HashMap<String, Vec<&WindowInfo>> = std::collections::HashMap::new();
+
+        for w in &self.windows {
+            let aid = w.app_id.to_lowercase();
+            if aid == "infinity-taskbar"
+                || aid.starts_with("infinity-start")
+                || aid.starts_with("infinity-quick")
+                || aid.starts_with("infinity-tray")
+                || aid.starts_with("infinity-network")
+                || aid.starts_with("infinity-windowmenu")
+            {
+                continue;
+            }
+            app_windows.entry(w.app_id.clone()).or_default().push(w);
+        }
+
+        for (app_id, wins) in app_windows {
+            if wins.is_empty() {
+                continue;
+            }
+            let first = wins[0];
+            let matching_app = self.desktops.iter().find(|d| apps::desktop_app_matches(d, first));
+            let name = matching_app
+                .map(|d| d.name.clone())
+                .unwrap_or_else(|| if first.app_id.is_empty() { first.title.clone() } else { first.app_id.clone() });
+            let icon_name = matching_app.map(|d| d.icon.clone());
+
+            let window_count = wins.len();
+            let all_minimized = wins.iter().all(|w| w.minimized);
+            let first_window_id = first.id;
+            let first_window_minimized = first.minimized;
+            let is_hidden = self.prefs.tray_is_hidden(&app_id);
+
+            let group = GroupInfo {
+                app_id,
+                name,
+                icon_name,
+                window_count,
+                all_minimized,
+                first_window_id,
+                first_window_minimized,
+                is_hidden,
+            };
+
+            if is_hidden {
+                hidden_groups.push(group);
+            } else {
+                bg_groups.push(group);
+            }
+        }
+
+        let mut action_toggle: Option<String> = None;
+        let mut action_focus: Option<(u64, bool)> = None;
+
+        egui::CentralPanel::default()
+            .frame(egui::Frame::none().fill(Color32::TRANSPARENT))
+            .show(ctx, |ui| {
+                let max_rect = ui.max_rect();
+                let width = 344.0_f32.min(max_rect.width());
+                let height = 460.0_f32.min(max_rect.height());
+                let x = max_rect.max.x - width;
+                let y = max_rect.max.y - height;
+                let card = Rect::from_min_size(Pos2::new(x, y), Vec2::new(width, height));
+
+                ui.allocate_ui_at_rect(card, |ui| {
+                    menu_popup_frame().show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Hidden icons").strong().font(FontId::proportional(15.0)));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if icon_close_button(ui) {
+                                    close_self(ctx);
+                                }
+                            });
+                        });
+
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new("Background and hidden apps. Click to open; Show/Hide toggles taskbar visibility.")
+                                .color(pal().text_dim)
+                                .font(FontId::proportional(11.0)),
+                        );
+                        ui.add_space(8.0);
+
+                        egui::ScrollArea::vertical()
+                            .id_salt("tray-scroll")
+                            .max_height(340.0)
+                            .show(ui, |ui| {
+                                let p = pal();
+                                let px = icon_px(ctx, Rect::from_min_size(Pos2::ZERO, Vec2::splat(28.0)));
+
+                                ui.label(RichText::new("Hidden from taskbar").strong().font(FontId::proportional(12.0)));
+                                ui.add_space(4.0);
+
+                                if hidden_groups.is_empty() {
+                                    ui.label(RichText::new("Nothing hidden").color(p.text_dim).font(FontId::proportional(11.0)));
+                                } else {
+                                    for g in &hidden_groups {
+                                        let tex = if let Some(ref iname) = g.icon_name {
+                                            self.icons.texture_for_name(ctx, iname, px)
+                                        } else {
+                                            self.icons.texture_for_window(ctx, &g.app_id, &g.name, px)
+                                        };
+
+                                        let sub = if g.window_count > 1 {
+                                            if g.all_minimized {
+                                                format!("{} windows · minimized", g.window_count)
+                                            } else {
+                                                format!("{} windows · running", g.window_count)
+                                            }
+                                        } else if g.all_minimized {
+                                            "1 window · minimized".to_string()
+                                        } else {
+                                            "running".to_string()
+                                        };
+
+                                        let resp = ui.allocate_response(Vec2::new(ui.available_width(), 44.0), egui::Sense::click());
+                                        if resp.hovered() {
+                                            ui.painter().rect_filled(resp.rect, Rounding::same(10.0), p.menu_hover);
+                                        }
+
+                                        let icon_rect = Rect::from_min_size(resp.rect.min + Vec2::new(8.0, 8.0), Vec2::new(28.0, 28.0));
+                                        paint_icon_named(ui, icon_rect, tex.as_ref(), IconKind::Generic, &g.name);
+
+                                        let text_rect = Rect::from_min_max(
+                                            resp.rect.min + Vec2::new(44.0, 6.0),
+                                            resp.rect.max - Vec2::new(60.0, 6.0),
+                                        );
+                                        ui.allocate_ui_at_rect(text_rect, |ui| {
+                                            ui.vertical(|ui| {
+                                                ui.label(RichText::new(&g.name).color(p.text).font(FontId::proportional(13.0)));
+                                                ui.label(RichText::new(sub).color(p.text_dim).font(FontId::proportional(11.0)));
+                                            });
+                                        });
+
+                                        let btn_rect = Rect::from_min_size(
+                                            Pos2::new(resp.rect.max.x - 56.0, resp.rect.top() + 10.0),
+                                            Vec2::new(48.0, 24.0),
+                                        );
+                                        let btn_resp = ui.allocate_ui_at_rect(btn_rect, |ui| {
+                                            ui.button(RichText::new("Show").font(FontId::proportional(11.0)))
+                                        }).inner;
+
+                                        if btn_resp.clicked() {
+                                            action_toggle = Some(g.app_id.clone());
+                                        } else if resp.clicked() {
+                                            action_focus = Some((g.first_window_id, g.first_window_minimized));
+                                        }
+                                    }
+                                }
+
+                                ui.add_space(8.0);
+                                ui.label(RichText::new("Running in background").strong().font(FontId::proportional(12.0)));
+                                ui.add_space(4.0);
+
+                                if bg_groups.is_empty() {
+                                    ui.label(RichText::new("No background apps running").color(p.text_dim).font(FontId::proportional(11.0)));
+                                } else {
+                                    for g in &bg_groups {
+                                        let tex = if let Some(ref iname) = g.icon_name {
+                                            self.icons.texture_for_name(ctx, iname, px)
+                                        } else {
+                                            self.icons.texture_for_window(ctx, &g.app_id, &g.name, px)
+                                        };
+
+                                        let sub = if g.window_count > 1 {
+                                            if g.all_minimized {
+                                                format!("{} windows · minimized", g.window_count)
+                                            } else {
+                                                format!("{} windows · running", g.window_count)
+                                            }
+                                        } else if g.all_minimized {
+                                            "1 window · minimized".to_string()
+                                        } else {
+                                            "running".to_string()
+                                        };
+
+                                        let resp = ui.allocate_response(Vec2::new(ui.available_width(), 44.0), egui::Sense::click());
+                                        if resp.hovered() {
+                                            ui.painter().rect_filled(resp.rect, Rounding::same(10.0), p.menu_hover);
+                                        }
+
+                                        let icon_rect = Rect::from_min_size(resp.rect.min + Vec2::new(8.0, 8.0), Vec2::new(28.0, 28.0));
+                                        paint_icon_named(ui, icon_rect, tex.as_ref(), IconKind::Generic, &g.name);
+
+                                        let text_rect = Rect::from_min_max(
+                                            resp.rect.min + Vec2::new(44.0, 6.0),
+                                            resp.rect.max - Vec2::new(60.0, 6.0),
+                                        );
+                                        ui.allocate_ui_at_rect(text_rect, |ui| {
+                                            ui.vertical(|ui| {
+                                                ui.label(RichText::new(&g.name).color(p.text).font(FontId::proportional(13.0)));
+                                                ui.label(RichText::new(sub).color(p.text_dim).font(FontId::proportional(11.0)));
+                                            });
+                                        });
+
+                                        let btn_rect = Rect::from_min_size(
+                                            Pos2::new(resp.rect.max.x - 56.0, resp.rect.top() + 10.0),
+                                            Vec2::new(48.0, 24.0),
+                                        );
+                                        let btn_resp = ui.allocate_ui_at_rect(btn_rect, |ui| {
+                                            ui.button(RichText::new("Hide").font(FontId::proportional(11.0)))
+                                        }).inner;
+
+                                        if btn_resp.clicked() {
+                                            action_toggle = Some(g.app_id.clone());
+                                        } else if resp.clicked() {
+                                            action_focus = Some((g.first_window_id, g.first_window_minimized));
+                                        }
+                                    }
+                                }
+                            });
+                    });
+                });
+            });
+
+        if let Some(app_id) = action_toggle {
+            let mut hidden_list = self.prefs.tray_hidden.clone();
+            if hidden_list.contains(&app_id) {
+                hidden_list.retain(|x| x != &app_id);
+            } else {
+                hidden_list.push(app_id);
+            }
+            let joined = hidden_list.join(",");
+            system::set_setting("tray_hidden", &joined);
+            self.prefs = system::load_prefs();
+        }
+
+        if let Some((id, minimized)) = action_focus {
+            if let Some(ref l) = self.list {
+                if minimized {
+                    l.send(id, WindowCmd::Unminimize);
+                }
+                l.send(id, WindowCmd::Activate);
+            }
             close_self(ctx);
         }
     }
@@ -3042,20 +3677,63 @@ impl eframe::App for TaskViewApp {
                                     let ui = &mut cols[i];
                                     egui::Frame::none()
                                         .fill(if w.activated {
-                                            pal().elevated
+                                            pal().acrylic
                                         } else {
-                                            pal().surface
+                                            Color32::from_rgba_unmultiplied(
+                                                pal().surface.r(),
+                                                pal().surface.g(),
+                                                pal().surface.b(),
+                                                190,
+                                            )
                                         })
-                                        .rounding(Rounding::same(10.0))
-                                        .inner_margin(Margin::same(10.0))
+                                        .rounding(Rounding::same(14.0))
+                                        .inner_margin(Margin::same(12.0))
                                         .stroke(Stroke::new(
-                                            1.0,
+                                            if w.activated { 1.5 } else { 1.0 },
                                             if w.activated { accent } else { pal().border },
                                         ))
                                         .show(ui, |ui| {
                                             ui.set_width(ui.available_width());
-                                            ui.set_min_height(96.0);
+                                            ui.set_min_height(104.0);
                                             ui.horizontal(|ui| {
+                                                let (avatar_rect, _) = ui.allocate_exact_size(
+                                                    egui::vec2(28.0, 28.0),
+                                                    egui::Sense::hover(),
+                                                );
+                                                ui.painter().rect_filled(
+                                                    avatar_rect,
+                                                    Rounding::same(8.0),
+                                                    Color32::from_rgba_unmultiplied(
+                                                        accent.r(),
+                                                        accent.g(),
+                                                        accent.b(),
+                                                        200,
+                                                    ),
+                                                );
+                                                let initial: String = if !w.app_id.is_empty() {
+                                                    w.app_id
+                                                        .chars()
+                                                        .next()
+                                                        .unwrap()
+                                                        .to_uppercase()
+                                                        .collect()
+                                                } else if !w.title.is_empty() {
+                                                    w.title
+                                                        .chars()
+                                                        .next()
+                                                        .unwrap()
+                                                        .to_uppercase()
+                                                        .collect()
+                                                } else {
+                                                    "?".to_string()
+                                                };
+                                                ui.painter().text(
+                                                    avatar_rect.center(),
+                                                    Align2::CENTER_CENTER,
+                                                    initial,
+                                                    FontId::proportional(13.0),
+                                                    Color32::WHITE,
+                                                );
                                                 let label: String =
                                                     if w.title.chars().count() > 26 {
                                                         let mut t: String =
@@ -3085,25 +3763,58 @@ impl eframe::App for TaskViewApp {
                                             ui.add_space(6.0);
                                             ui.horizontal(|ui| {
                                                 if w.activated {
-                                                    ui.label(
-                                                        RichText::new("Focused")
-                                                            .size(10.5)
-                                                            .color(accent),
-                                                    );
+                                                    egui::Frame::none()
+                                                        .fill(Color32::from_rgba_unmultiplied(
+                                                            accent.r(),
+                                                            accent.g(),
+                                                            accent.b(),
+                                                            36,
+                                                        ))
+                                                        .rounding(Rounding::same(8.0))
+                                                        .inner_margin(Margin::symmetric(7.0, 2.0))
+                                                        .show(ui, |ui| {
+                                                            ui.label(
+                                                                RichText::new("Focused")
+                                                                    .size(10.5)
+                                                                    .color(accent),
+                                                            );
+                                                        });
                                                 }
                                                 if w.minimized {
-                                                    ui.label(
-                                                        RichText::new("Minimized")
-                                                            .size(10.5)
-                                                            .color(pal().text_dim),
-                                                    );
+                                                    egui::Frame::none()
+                                                        .fill(Color32::from_rgba_unmultiplied(
+                                                            pal().hover.r(),
+                                                            pal().hover.g(),
+                                                            pal().hover.b(),
+                                                            120,
+                                                        ))
+                                                        .rounding(Rounding::same(8.0))
+                                                        .inner_margin(Margin::symmetric(7.0, 2.0))
+                                                        .show(ui, |ui| {
+                                                            ui.label(
+                                                                RichText::new("Minimized")
+                                                                    .size(10.5)
+                                                                    .color(pal().text_dim),
+                                                            );
+                                                        });
                                                 }
                                                 if w.maximized {
-                                                    ui.label(
-                                                        RichText::new("Maximized")
-                                                            .size(10.5)
-                                                            .color(pal().text_dim),
-                                                    );
+                                                    egui::Frame::none()
+                                                        .fill(Color32::from_rgba_unmultiplied(
+                                                            pal().hover.r(),
+                                                            pal().hover.g(),
+                                                            pal().hover.b(),
+                                                            120,
+                                                        ))
+                                                        .rounding(Rounding::same(8.0))
+                                                        .inner_margin(Margin::symmetric(7.0, 2.0))
+                                                        .show(ui, |ui| {
+                                                            ui.label(
+                                                                RichText::new("Maximized")
+                                                                    .size(10.5)
+                                                                    .color(pal().text_dim),
+                                                            );
+                                                        });
                                                 }
                                             });
                                             ui.add_space(6.0);
@@ -3420,11 +4131,34 @@ impl eframe::App for ToastApp {
             return;
         }
         ctx.request_repaint_after(Duration::from_millis(120));
+        let p = pal();
+        let border_col = if p.light {
+            Color32::from_black_alpha(48)
+        } else {
+            Color32::from_white_alpha(64)
+        };
         egui::CentralPanel::default()
-            .frame(egui::Frame::none().fill(pal().acrylic).rounding(Rounding::same(10.0)).stroke(Stroke::new(1.0, pal().border_strong)))
+            .frame(
+                egui::Frame::none()
+                    .fill(p.acrylic)
+                    .rounding(Rounding::same(18.0))
+                    .stroke(Stroke::new(1.0, border_col))
+                    .shadow(egui::Shadow {
+                        offset: egui::Vec2::new(0.0, 8.0),
+                        blur: 24.0,
+                        spread: 0.0,
+                        color: Color32::from_black_alpha(110),
+                    })
+                    .inner_margin(egui::Margin::symmetric(16.0, 10.0)),
+            )
             .show(ctx, |ui| {
                 ui.centered_and_justified(|ui| {
-                    ui.label(RichText::new(&self.msg).size(12.5).color(pal().text));
+                    ui.horizontal(|ui| {
+                        let (rect, _) =
+                            ui.allocate_exact_size(egui::Vec2::splat(8.0), egui::Sense::hover());
+                        ui.painter().circle_filled(rect.center(), 4.0, self.accent);
+                        ui.label(RichText::new(&self.msg).size(12.5).color(p.text));
+                    });
                 });
             });
     }
@@ -3995,6 +4729,13 @@ fn main() -> eframe::Result<()> {
             [344.0, 570.0],
             Some("quick"),
             QuickApp::new,
+        ),
+        "--tray" => run_window(
+            "Hidden icons",
+            "infinity-tray",
+            [344.0, 570.0],
+            Some("tray"),
+            TrayApp::new,
         ),
         "--network" => run_window(
             "Network & Wi-Fi",
