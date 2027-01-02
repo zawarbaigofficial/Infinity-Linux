@@ -7,6 +7,12 @@
 # accepted: px item sizes do not scale in GRUB. icon_width/height=0 needed
 # (+32px text shift otherwise); height=36% needed or 5th item hidden;
 # decimal percentages invalid in GRUB themes.
+#
+# GRUB theme colors have NO alpha: parser takes first 6 hex digits.
+# Named "transparent" breaks theme. Using item_color "#122434" (dark navy)
+# so unselected 2px tiny-font dots are completely invisible against background.
+# item_font uses "DejaVu Sans Regular 2" (size 2) loaded first via grub.cfg
+# so unselected GRUB text is hidden, leaving only the exact-art background.
 desktop-image: "background.png"
 desktop-image-scale-method: "stretch"
 desktop-color: "#000000"
@@ -18,8 +24,9 @@ terminal-font: "GNU Unifont Regular 16"
   top = 40%-7
   width = 47%+2
   height = 36%
-  item_font = "DejaVu Sans Regular 21"
-  item_color = "#ffffff"
+  item_font = "DejaVu Sans Regular 2"
+  selected_item_font = "DejaVu Sans Regular 21"
+  item_color = "#122434"
   selected_item_color = "#7ee7ff"
   selected_item_pixmap_style = "select_*.png"
   item_height = 39
