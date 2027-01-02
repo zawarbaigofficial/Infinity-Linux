@@ -32,6 +32,14 @@
 # ============================================================================
 FB_DEV="${INFINITY_SPLASH_FB:-/dev/fb0}"
 FB_SYSFS="${INFINITY_SPLASH_FB_SYSFS:-/sys/class/graphics/fb0}"
+PROC_FB="${INFINITY_SPLASH_PROC_FB:-/proc/fb}"
+SYSFS_ROOT="${INFINITY_SPLASH_SYSFS_ROOT:-/sys/class/graphics}"
+FB_WAIT_TRIES="${INFINITY_SPLASH_FB_WAIT_TRIES:-20}"
+FFMPEG_BIN="${INFINITY_SPLASH_FFMPEG:-}"
+FBSET_BIN="${INFINITY_SPLASH_FBSET:-fbset}"
+LAST_FB_DIAG=""
+FB_CANDIDATES=""
+FB_PROC_NAMES=""
 ASSET_DIR="${INFINITY_SPLASH_ASSET_DIR:-/usr/share/infinity/boot}"
 FRAME_DIR="${INFINITY_SPLASH_FRAME_DIR:-/run/infinity-splash}"
 TTY_DEV="${INFINITY_SPLASH_TTY:-/dev/tty0}"
@@ -105,51 +113,269 @@ read_sysfs() {
 }
 
 # ============================================================================
-# Utility: parse "W,H" from virtual_size
+# Framebuffer geometry detection (robust for efifb/simpledrm: missing
+# stride/bits_per_pixel/red, mode-only geometry, fb1 vs fb0, fbset fallback)
 # ============================================================================
-parse_virtual_size() {
-    local vs=$(read_sysfs "${FB_SYSFS}/virtual_size")
-    vs=$(printf '%s' "$vs" | tr -d '\n\r ')
-    [ -z "$vs" ] && return 1
-    FB_W="${vs%,*}"
-    FB_H="${vs#*,}"
-    case "$FB_W" in *[!0-9]*) return 1;; esac
-    case "$FB_H" in *[!0-9]*) return 1;; esac
-    [ "$FB_W" -ge 320 -a "$FB_W" -le 7680 -a "$FB_H" -ge 200 -a "$FB_H" -le 7680 ] || return 1
-    return 0
+is_uint() {
+	case "$1" in
+		''|*[!0-9]*) return 1 ;;
+		*) return 0 ;;
+	esac
 }
 
-# ============================================================================
-# Utility: read stride, bpp, pixel order
-# ============================================================================
-read_fb_params() {
-    local stride bpp roff
-    stride=$(read_sysfs "${FB_SYSFS}/stride")
-    bpp=$(read_sysfs "${FB_SYSFS}/bits_per_pixel")
-    roff=$(read_sysfs "${FB_SYSFS}/red")
+parse_wxh() {
+	local str="$1"
+	# Strip all whitespace first
+	str=$(printf '%s' "$str" | tr -d ' \n\r\t')
+	# Strip leading non-digits one by one
+	while true; do
+		case "$str" in
+			[0-9]*) break ;;
+			?*) str=${str#?} ;;
+			*) return 1 ;;
+		esac
+	done
+	local w h
+	# Split on comma or x
+	case "$str" in
+		*,*) w="${str%%,*}"; h="${str#*,}" ;;
+		*x*) w="${str%%x*}"; h="${str#*x}" ;;
+		*) return 1 ;;
+	esac
+	# Strip trailing non-digits from width and height
+	w="${w%%[!0-9]*}"
+	h="${h%%[!0-9]*}"
+	is_uint "$w" && is_uint "$h" || return 1
+	[ "$w" -ge 320 ] && [ "$w" -le 7680 ] && [ "$h" -ge 200 ] && [ "$h" -le 7680 ] || return 1
+	FB_W="$w"
+	FB_H="$h"
+	return 0
+}
 
-    stride=$(printf '%s' "$stride" | tr -d '\n\r ')
-    bpp=$(printf '%s' "$bpp" | tr -d '\n\r ')
-    case "$stride" in *[!0-9]*) return 1;; esac
-    case "$bpp" in *[!0-9]*) return 1;; esac
-    [ "$bpp" -eq 32 ] || return 1
-    [ "$stride" -ge $((FB_W * 4)) ] || return 1
+_fb_add_candidate() {
+	local path="$1"
+	case " $FB_CANDIDATES " in
+		*" $path "*) ;;
+		*) FB_CANDIDATES="$FB_CANDIDATES $path" ;;
+	esac
+}
 
-    FB_STRIDE=$stride
-    FB_BPP=$bpp
+detect_fb_geometry() {
+	FB_W=0
+	FB_H=0
+	FB_STRIDE=0
+	FB_BPP=0
+	FB_ORDER=""
+	LAST_FB_DIAG=""
+	FB_CANDIDATES=""
+	FB_PROC_NAMES=""
 
-    # red offset
-    roff="${roff%%,*}"
-    roff=$(printf '%s' "$roff" | tr -d '\n\r ')
-    case "$roff" in *[!0-9]*) return 1;; esac
-    if [ "$roff" -eq 16 ]; then
-        FB_ORDER="BGRA"
-    elif [ "$roff" -eq 0 ]; then
-        FB_ORDER="RGBA"
-    else
-        return 1
-    fi
-    return 0
+	# Candidate 1: FB_SYSFS verbatim
+	_fb_add_candidate "$FB_SYSFS"
+
+	# Candidate 2: SYSFS_ROOT/${FB_DEV##*/}
+	_fb_add_candidate "$SYSFS_ROOT/${FB_DEV##*/}"
+
+	# Candidate 3: fb0 fb1 fb2 under SYSFS_ROOT
+	_fb_add_candidate "$SYSFS_ROOT/fb0"
+	_fb_add_candidate "$SYSFS_ROOT/fb1"
+	_fb_add_candidate "$SYSFS_ROOT/fb2"
+
+	# Candidate 4: from /proc/fb
+	if [ -r "$PROC_FB" ]; then
+		local line num name
+		while IFS= read -r line; do
+			case "$line" in
+				'') continue ;;
+				*)
+					set -- $line
+					num="$1"
+					name="$2"
+					case "$num" in
+						''|*[!0-9]*) continue ;;
+					esac
+					_fb_add_candidate "$SYSFS_ROOT/fb$num"
+					FB_PROC_NAMES="$FB_PROC_NAMES $num:$name"
+					;;
+			esac
+		done < "$PROC_FB"
+	fi
+
+	local cand vs_val mode_val modes_val bpp_val stride_val red_val name_val
+	local first_mode w1 h1 w2 h2 driver fb_base fb_cur pair
+	for cand in $FB_CANDIDATES; do
+		[ -d "$cand" ] || continue
+		vs_val=$(read_sysfs "$cand/virtual_size")
+		mode_val=$(read_sysfs "$cand/mode")
+		modes_val=$(read_sysfs "$cand/modes")
+		bpp_val=$(read_sysfs "$cand/bits_per_pixel")
+		stride_val=$(read_sysfs "$cand/stride")
+		red_val=$(read_sysfs "$cand/red")
+		name_val=$(read_sysfs "$cand/name")
+
+		# Strip whitespace
+		vs_val=$(printf '%s' "$vs_val" | tr -d ' \n\r\t')
+		mode_val=$(printf '%s' "$mode_val" | tr -d ' \n\r\t')
+		bpp_val=$(printf '%s' "$bpp_val" | tr -d ' \n\r\t')
+		stride_val=$(printf '%s' "$stride_val" | tr -d ' \n\r\t')
+		red_val=$(printf '%s' "$red_val" | tr -d ' \n\r\t')
+		name_val=$(printf '%s' "$name_val" | tr -d ' \n\r\t')
+
+		# Parse geometry from virtual_size
+		if parse_wxh "$vs_val"; then
+			w1=$FB_W; h1=$FB_H
+			# Try mode as alternative
+			if parse_wxh "$mode_val"; then
+				w2=$FB_W; h2=$FB_H
+				if [ "$w2" = "$w1" ] && [ "$h2" -lt "$h1" ] && [ $((h1 % h2)) -eq 0 ] && [ $((h1 / h2)) -gt 1 ]; then
+					FB_W=$w2; FB_H=$h2
+				else
+					FB_W=$w1; FB_H=$h1
+				fi
+			else
+				FB_W=$w1; FB_H=$h1
+			fi
+		elif parse_wxh "$mode_val"; then
+			# already set
+			:
+		elif [ -n "$modes_val" ]; then
+			first_mode=$modes_val
+			case "$first_mode" in
+				*"
+"*) first_mode=${first_mode%%"
+"*} ;;
+			esac
+			if ! parse_wxh "$first_mode"; then
+				LAST_FB_DIAG="candidate $cand rejected: cannot parse geometry raw vs='$vs_val' mode='$mode_val' bpp='$bpp_val' stride='$stride_val' red='$red_val'"
+				continue
+			fi
+		else
+			LAST_FB_DIAG="candidate $cand rejected: no geometry raw vs='$vs_val' mode='$mode_val' bpp='$bpp_val' stride='$stride_val' red='$red_val'"
+			continue
+		fi
+
+		# bpp
+		if [ -n "$bpp_val" ]; then
+			is_uint "$bpp_val" || { LAST_FB_DIAG="candidate $cand rejected: bpp not uint raw vs='$vs_val' mode='$mode_val' bpp='$bpp_val' stride='$stride_val' red='$red_val'"; continue; }
+			[ "$bpp_val" -eq 32 ] || { LAST_FB_DIAG="candidate $cand rejected: bpp not 32 raw vs='$vs_val' mode='$mode_val' bpp='$bpp_val' stride='$stride_val' red='$red_val'"; continue; }
+			FB_BPP=32
+		else
+			FB_BPP=32
+		fi
+
+		# stride
+		if [ -n "$stride_val" ]; then
+			is_uint "$stride_val" || { LAST_FB_DIAG="candidate $cand rejected: stride not uint raw vs='$vs_val' mode='$mode_val' bpp='$bpp_val' stride='$stride_val' red='$red_val'"; continue; }
+			[ "$stride_val" -ge $((FB_W * 4)) ] || { LAST_FB_DIAG="candidate $cand rejected: stride too small raw vs='$vs_val' mode='$mode_val' bpp='$bpp_val' stride='$stride_val' red='$red_val'"; continue; }
+			FB_STRIDE=$stride_val
+		else
+			FB_STRIDE=$((FB_W * 4))
+		fi
+
+		# red
+		red_val="${red_val%%,*}"
+		case "$red_val" in
+			''|*[!0-9]*) FB_ORDER=BGRA ;;
+			16) FB_ORDER=BGRA ;;
+			0) FB_ORDER=RGBA ;;
+			*) { LAST_FB_DIAG="candidate $cand rejected: red unexpected value raw vs='$vs_val' mode='$mode_val' bpp='$bpp_val' stride='$stride_val' red='$red_val'"; continue; } ;;
+		esac
+
+		# driver
+		driver="$name_val"
+		if [ -z "$driver" ]; then
+			local num="${cand##*/fb}"
+			case "$num" in
+				*[!0-9]*) driver=unknown ;;
+				*)
+					driver=unknown
+					for pair in $FB_PROC_NAMES; do
+						case "$pair" in
+							"$num":*) driver=${pair#*:}; break ;;
+						esac
+					done
+					;;
+			esac
+		fi
+
+		fb_base=${cand##*/}
+		case $fb_base in fb[0-9]*)
+			case $FB_DEV in /dev/fb*)
+				fb_cur=${FB_DEV##*/}
+				if [ "$fb_base" != "$fb_cur" ] && [ -c "/dev/$fb_base" ]; then
+					log_msg "Switching FB_DEV from $FB_DEV to /dev/$fb_base (geometry from sysfs $cand)"
+					FB_DEV="/dev/$fb_base"
+				fi
+				;;
+			esac
+			;;
+		esac
+		LAST_FB_DIAG="sysfs:$cand ${FB_W}x${FB_H} stride=$FB_STRIDE bpp=$FB_BPP order=$FB_ORDER driver=$driver raw vs='$vs_val' mode='$mode_val' bpp='$bpp_val' stride='$stride_val' red='$red_val'"
+		log_msg "FB geometry OK via $LAST_FB_DIAG"
+		return 0
+	done
+
+	# fbset fallback
+	if [ -x "$FBSET_BIN" ] || command -v "$FBSET_BIN" >/dev/null 2>&1; then
+		if [ -e "$FB_DEV" ]; then
+			local geo_line rgba_line
+			local w h vw vh bpp stride rgba r_off g_off b_off a_off
+			local geometry_parsed=0
+			# Use heredoc to avoid subshell
+			while IFS= read -r geo_line; do
+				case "$geo_line" in
+					*geometry*)
+						set -- $geo_line
+						shift
+						w=$1; h=$2; vw=$3; vh=$4; bpp=$5
+						is_uint "$w" && is_uint "$h" && is_uint "$bpp" || continue
+						[ "$bpp" -eq 32 ] || continue
+						[ "$w" -ge 320 ] && [ "$w" -le 7680 ] && [ "$h" -ge 200 ] && [ "$h" -le 7680 ] || continue
+						FB_W=$w; FB_H=$h; FB_BPP=32; FB_STRIDE=$((w * 4))
+						geometry_parsed=1
+						;;
+					*rgba*)
+						if [ $geometry_parsed -eq 0 ]; then
+							continue
+						fi
+						set -- $geo_line
+						shift
+						rgba=$1
+						r_off="${rgba%%,*}"; rgba="${rgba#*,}"
+						g_off="${rgba%%,*}"; rgba="${rgba#*,}"
+						b_off="${rgba%%,*}"; rgba="${rgba#*,}"
+						a_off="$rgba"
+						# Extract offset after slash
+						r_off="${r_off#*/}"; g_off="${g_off#*/}"; b_off="${b_off#*/}"; a_off="${a_off#*/}"
+						case "$r_off" in
+							16) FB_ORDER=BGRA ;;
+							0) FB_ORDER=RGBA ;;
+							*) FB_ORDER=BGRA ;;
+						esac
+						driver="fbset"
+						LAST_FB_DIAG="fbset:$FB_DEV ${FB_W}x${FB_H} stride=$FB_STRIDE bpp=$FB_BPP order=$FB_ORDER driver=$driver raw geometry='$geo_line' rgba='$rgba_line'"
+						log_msg "FB geometry OK via $LAST_FB_DIAG"
+						return 0
+						;;
+				esac
+			done <<-EOF
+			$("$FBSET_BIN" -fb "$FB_DEV" 2>/dev/null)
+			EOF
+			# If geometry parsed but no rgba line, accept with default BGRA
+			if [ $geometry_parsed -eq 1 ]; then
+				FB_ORDER=BGRA
+				driver="fbset"
+				LAST_FB_DIAG="fbset:$FB_DEV ${FB_W}x${FB_H} stride=$FB_STRIDE bpp=$FB_BPP order=$FB_ORDER driver=$driver (no rgba line)"
+				log_msg "FB geometry OK via $LAST_FB_DIAG"
+				return 0
+			fi
+		fi
+	fi
+
+	if [ -z "$LAST_FB_DIAG" ]; then
+		LAST_FB_DIAG="no candidate dirs existed: $FB_CANDIDATES"
+	fi
+	return 1
 }
 
 # ============================================================================
@@ -164,6 +390,17 @@ build_row_bytes() {
         i=$((i + 1))
     done
     eval "${varname}=\${row}"
+}
+
+# ============================================================================
+# Locate ffmpeg (rootfs phase: PATH, /usr/bin, /newroot during initramfs)
+# ============================================================================
+find_ffmpeg() {
+	local bin
+	for bin in "$FFMPEG_BIN" $(command -v ffmpeg 2>/dev/null) /usr/bin/ffmpeg /bin/ffmpeg /usr/local/bin/ffmpeg /newroot/usr/bin/ffmpeg; do
+		[ -x "$bin" ] && { echo "$bin"; return 0; }
+	done
+	return 1
 }
 
 # ============================================================================
@@ -187,11 +424,14 @@ prepare_frame() {
     fi
 
     # 2. ffmpeg + JPEG (rootfs)
-    if [ -x /usr/bin/ffmpeg ] && [ -f "$JPEG_FILE" ]; then
+    local ffmpeg_bin
+    ffmpeg_bin=$(find_ffmpeg)
+    if [ -n "$ffmpeg_bin" ] && [ -f "$JPEG_FILE" ]; then
+        log_msg "preparing frame with $ffmpeg_bin"
         local tmp="${cached}.tmp"
         local pixfmt="bgra"
         [ "$FB_ORDER" = "RGBA" ] && pixfmt="rgba"
-        if /usr/bin/ffmpeg -v error -y -i "$JPEG_FILE" \
+        if "$ffmpeg_bin" -v error -y -i "$JPEG_FILE" \
             -vf "scale=${FB_W}:${FB_H}:force_original_aspect_ratio=decrease,pad=${FB_W}:${FB_H}:(ow-iw)/2:(oh-ih)/2:color=0x040C19" \
             -frames:v 1 -pix_fmt "$pixfmt" -f rawvideo "$tmp" 2>/dev/null; then
             local sz
@@ -786,10 +1026,21 @@ cmd_run() {
     # Hide cursor
     printf '\033[?25l' >&3
 
-    # Read FB geometry
-    if ! parse_virtual_size || ! read_fb_params; then
+    # Read FB geometry (retry: efifb/simpledrm may probe late)
+    local fb_ok=0 fb_try=0 fb_max=$FB_WAIT_TRIES
+    is_uint "$fb_max" || fb_max=20
+    [ "$fb_max" -lt 1 ] && fb_max=1
+    while [ $fb_try -lt $fb_max ]; do
+        fb_try=$((fb_try + 1))
+        if detect_fb_geometry; then
+            fb_ok=1
+            break
+        fi
+        [ $fb_try -lt $fb_max ] && sleep 0.1
+    done
+    if [ $fb_ok -eq 0 ]; then
         FALLBACK_MODE=1
-        FALLBACK_REASON="FB geometry/params unreadable or not 32bpp"
+        FALLBACK_REASON="FB geometry/params unreadable or not 32bpp: $LAST_FB_DIAG"
         log_msg "FALLBACK: $FALLBACK_REASON"
     fi
 
@@ -918,6 +1169,11 @@ Environment overrides:
   INFINITY_SPLASH_MAX_FRAMES   Max frames (0=forever, default 0)
   INFINITY_SPLASH_CMDLINE      Kernel cmdline content for testing
   INFINITY_SPLASH_FB_ALLOW_FILE=1  Allow regular file for FB (testing)
+  INFINITY_SPLASH_PROC_FB          /proc/fb
+  INFINITY_SPLASH_SYSFS_ROOT       /sys/class/graphics
+  INFINITY_SPLASH_FB_WAIT_TRIES    20
+  INFINITY_SPLASH_FFMPEG           auto-detect
+  INFINITY_SPLASH_FBSET            fbset
 EOF
 }
 
