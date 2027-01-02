@@ -85,6 +85,7 @@ cat << 'EOF'
 }
 
 submenu 'Advanced options for Infinity Linux' {
+    set theme=/boot/grub/themes/infinity/theme-sub.txt
     menuentry 'Start Infinity Linux (safe GPU / software rendering)' {
 EOF
 
