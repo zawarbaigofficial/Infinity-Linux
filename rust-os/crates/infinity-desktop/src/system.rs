@@ -39,6 +39,11 @@ pub fn config_file() -> String {
 
 #[derive(Clone)]
 pub struct DesktopPrefs {
+    pub taskbar_glass: String,
+    pub start_icon: String,
+    pub start_icon_custom: String,
+    pub tray_hidden: Vec<String>,
+    pub tray_overflow: bool,
     pub wallpaper: String,
     pub accent: Color32,
     pub timezone: String,
@@ -102,6 +107,12 @@ impl DesktopPrefs {
             _ => false,
         }
     }
+
+    /// True when `app_id` is hidden from the taskbar by the tray overflow
+    /// popup ("Hidden icons").
+    pub fn tray_is_hidden(&self, app_id: &str) -> bool {
+        !app_id.is_empty() && self.tray_hidden.iter().any(|k| k == app_id)
+    }
 }
 
 fn accent_color(name: &str) -> Color32 {
@@ -118,6 +129,11 @@ fn accent_color(name: &str) -> Color32 {
 impl Default for DesktopPrefs {
     fn default() -> Self {
         Self {
+            taskbar_glass: "default".to_string(),
+            start_icon: "infinity".to_string(),
+            start_icon_custom: String::new(),
+            tray_hidden: Vec::new(),
+            tray_overflow: true,
             wallpaper: "bloom".to_string(),
             accent: accent_color("cyan"),
             timezone: String::new(),
@@ -149,6 +165,39 @@ pub fn normalize_taskbar_style(val: Option<&str>) -> String {
     }
 }
 
+/// Normalized taskbar glass style: default|transparent|pink|blue|white|dark|purple|mint.
+pub fn normalize_taskbar_glass(val: Option<&str>) -> String {
+    match val.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        Some("transparent") => "transparent".to_string(),
+        Some("pink") => "pink".to_string(),
+        Some("blue") => "blue".to_string(),
+        Some("white") => "white".to_string(),
+        Some("dark") => "dark".to_string(),
+        Some("purple") => "purple".to_string(),
+        Some("mint") => "mint".to_string(),
+        _ => "default".to_string(),
+    }
+}
+
+/// Normalized start icon style: infinity|mac|windows11|custom.
+pub fn normalize_start_icon(val: Option<&str>) -> String {
+    match val.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        Some("mac") => "mac".to_string(),
+        Some("windows11") => "windows11".to_string(),
+        Some("custom") => "custom".to_string(),
+        _ => "infinity".to_string(),
+    }
+}
+
+/// Parse a comma-separated app_id list (tray_hidden). Empty/None = none.
+pub fn parse_tray_hidden(val: Option<&str>) -> Vec<String> {
+    val.unwrap_or_default()
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -159,6 +208,155 @@ mod tests {
         assert_eq!(normalize_taskbar_style(Some("smooth")), "smooth");
         assert_eq!(normalize_taskbar_style(Some("unknown")), "smooth");
         assert_eq!(normalize_taskbar_style(None), "smooth");
+    }
+    #[test]
+    fn test_normalize_glass() {
+        assert_eq!(normalize_taskbar_glass(Some("pink")), "pink");
+        assert_eq!(normalize_taskbar_glass(Some(" WHITE ")), "white");
+        assert_eq!(normalize_taskbar_glass(Some("mint")), "mint");
+        assert_eq!(normalize_taskbar_glass(Some("unknown")), "default");
+        assert_eq!(normalize_taskbar_glass(Some("")), "default");
+        assert_eq!(normalize_taskbar_glass(None), "default");
+    }
+    #[test]
+    fn test_normalize_start_icon() {
+        assert_eq!(normalize_start_icon(Some("mac")), "mac");
+        assert_eq!(normalize_start_icon(Some("Windows11")), "windows11");
+        assert_eq!(normalize_start_icon(Some("custom")), "custom");
+        assert_eq!(normalize_start_icon(Some("nope")), "infinity");
+        assert_eq!(normalize_start_icon(None), "infinity");
+    }
+    #[test]
+    fn test_parse_tray_hidden() {
+        assert!(parse_tray_hidden(None).is_empty());
+        assert!(parse_tray_hidden(Some("")).is_empty());
+        assert_eq!(
+            parse_tray_hidden(Some("foo.bar, baz.qux ,,quux")),
+            vec!["foo.bar", "baz.qux", "quux"]
+        );
+    }
+
+    #[test]
+    fn test_sanitize_and_resolve_display_name() {
+        assert_eq!(sanitize_display_name("  Alice Smith  "), Some("Alice Smith".to_string()));
+        assert_eq!(sanitize_display_name(""), None);
+        assert_eq!(sanitize_display_name("   "), None);
+        assert_eq!(sanitize_display_name("Bad:Name"), None);
+        assert_eq!(sanitize_display_name("Bad,Name"), None);
+        assert_eq!(sanitize_display_name("Bad\nName"), None);
+        assert_eq!(sanitize_display_name(&"a".repeat(65)), None);
+        assert_eq!(
+            resolve_display_name(Some("Custom Name"), "Gecos Name,Room,123", "jdoe"),
+            "Custom Name"
+        );
+        assert_eq!(
+            resolve_display_name(Some("Bad:Name"), "Gecos Name,Room,123", "jdoe"),
+            "Gecos Name"
+        );
+        assert_eq!(
+            resolve_display_name(None, ",Room,123", "jdoe"),
+            "jdoe"
+        );
+    }
+}
+
+pub fn sanitize_display_name(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > 64 {
+        return None;
+    }
+    if trimmed.chars().any(|c| c.is_control() || c == ':' || c == ',') {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UserIdentity {
+    pub username: String,
+    pub display_name: String,
+    pub home: String,
+    pub avatar_path: Option<std::path::PathBuf>,
+}
+
+pub fn resolve_display_name(config: Option<&str>, gecos: &str, username: &str) -> String {
+    if let Some(name) = config.and_then(sanitize_display_name) {
+        return name;
+    }
+    let gecos_first = gecos.split(',').next().unwrap_or("");
+    if let Some(name) = sanitize_display_name(gecos_first) {
+        return name;
+    }
+    username.to_string()
+}
+
+fn expand_home_tilde_str(raw: &str, home: &str) -> std::path::PathBuf {
+    let trimmed = raw.trim();
+    if trimmed == "~" {
+        return std::path::PathBuf::from(home);
+    }
+    if let Some(rest) = trimmed.strip_prefix("~/") {
+        return std::path::PathBuf::from(home).join(rest);
+    }
+    std::path::PathBuf::from(trimmed)
+}
+
+pub fn user_identity() -> UserIdentity {
+    let fallback_home = home_dir();
+    let uid = unsafe { libc::getuid() };
+    let mut found_name: Option<String> = None;
+    let mut found_gecos: String = String::new();
+    let mut found_home: Option<String> = None;
+
+    if let Ok(passwd) = fs::read_to_string("/etc/passwd") {
+        for line in passwd.lines() {
+            let f: Vec<&str> = line.split(':').collect();
+            if f.len() > 5 && !f[0].is_empty() && f[2].parse::<u32>().ok() == Some(uid) {
+                found_name = Some(f[0].to_string());
+                found_gecos = f[4].to_string();
+                if !f[5].is_empty() {
+                    found_home = Some(f[5].to_string());
+                }
+                break;
+            }
+        }
+    }
+
+    let username = found_name.unwrap_or_else(|| "live".to_string());
+    let home = found_home.unwrap_or(fallback_home);
+
+    let cfg_display = setting_value("display_name");
+    let display_name = resolve_display_name(cfg_display.as_deref(), &found_gecos, &username);
+
+    let mut avatar_path: Option<std::path::PathBuf> = None;
+    if let Some(cfg_avatar) = setting_value("avatar")
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let candidate = expand_home_tilde_str(cfg_avatar, &home);
+        if candidate.is_file() {
+            avatar_path = Some(candidate);
+        }
+    }
+    if avatar_path.is_none() {
+        let base_home = std::path::PathBuf::from(&home);
+        let face = base_home.join(".face");
+        if face.is_file() {
+            avatar_path = Some(face);
+        } else {
+            let face_icon = base_home.join(".face.icon");
+            if face_icon.is_file() {
+                avatar_path = Some(face_icon);
+            }
+        }
+    }
+
+    UserIdentity {
+        username,
+        display_name,
+        home,
+        avatar_path,
     }
 }
 
@@ -226,6 +424,16 @@ pub fn load_prefs() -> DesktopPrefs {
         .cloned()
         .unwrap_or_else(|| "cyan".to_string());
     let taskbar_style = normalize_taskbar_style(map.get("taskbar_style").map(|s| s.as_str()));
+    let taskbar_glass = normalize_taskbar_glass(map.get("taskbar_glass").map(|s| s.as_str()));
+    let start_icon = normalize_start_icon(map.get("start_icon").map(|s| s.as_str()));
+    let tray_hidden = parse_tray_hidden(map.get("tray_hidden").map(|s| s.as_str()));
+    let tray_overflow = map
+        .get("tray_overflow")
+        .map(|v| {
+            let s = v.to_lowercase();
+            !(s == "false" || s == "0" || s == "no")
+        })
+        .unwrap_or(true);
     let search_visible = map
         .get("search_visible")
         .map(|v| {
@@ -249,6 +457,16 @@ pub fn load_prefs() -> DesktopPrefs {
         .filter(|v| v == "system" || v == "dark" || v == "light")
         .unwrap_or_else(|| "system".to_string());
     DesktopPrefs {
+        taskbar_glass,
+        start_icon,
+        start_icon_custom: map
+            .get("start_icon_custom")
+            .cloned()
+            .unwrap_or_default()
+            .trim()
+            .to_string(),
+        tray_hidden,
+        tray_overflow,
         wallpaper: map
             .get("wallpaper")
             .cloned()
