@@ -1,3 +1,12 @@
+# Infinity OS Calamares Branding Configuration
+#
+# QML Sidebar configuration:
+# 'sidebar: qml' loads calamares-sidebar.qml from this branding directory, enabling an
+# interactive, clickable step navigation sidebar.
+# 'navigation: widget' keeps standard bottom Back / Next control buttons intact.
+sidebar: qml
+navigation: widget
+
 componentName: infinity
 
 strings:
@@ -26,3 +35,7 @@ style:
   sidebarText: "#ffffff"
   sidebarTextSelect: "#4dff7c"
   sidebarTextHighlight: "#4dff7c"
+  SidebarBackground: "#0b1220"
+  SidebarText: "#ffffff"
+  SidebarTextCurrent: "#0b1220"
+  SidebarBackgroundCurrent: "#4dff7c"
