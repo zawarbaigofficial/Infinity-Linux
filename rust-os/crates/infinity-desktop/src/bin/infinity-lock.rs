@@ -403,6 +403,83 @@ fn account_for_uid(uid: u32) -> Option<(String, String)> {
     None
 }
 
+fn load_avatar_rgba(path: &std::path::Path) -> Option<std::sync::Arc<Vec<u8>>> {
+    let meta = fs::metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let len = meta.len();
+    if !(1..=10 * 1024 * 1024).contains(&len) {
+        return None;
+    }
+    let bytes = fs::read(path).ok()?;
+    let img = image::load_from_memory(&bytes).ok()?;
+    let (w, h) = (img.width(), img.height());
+    if !(1..=8192).contains(&w) || !(1..=8192).contains(&h) {
+        return None;
+    }
+    let side = w.min(h);
+    let x = (w - side) / 2;
+    let y = (h - side) / 2;
+    let cropped = image::imageops::crop_imm(&img, x, y, side, side).to_image();
+    let resized = image::imageops::resize(&cropped, 256, 256, FilterType::Triangle);
+    Some(std::sync::Arc::new(resized.into_raw()))
+}
+
+fn draw_avatar_circle(pixmap: &mut Pixmap, rgba: &[u8], cx: f32, cy: f32, r: f32) {
+    if r <= 0.0 || rgba.len() < 256 * 256 * 4 {
+        return;
+    }
+    let pw = pixmap.width() as i32;
+    let ph = pixmap.height() as i32;
+    let pad = 1.5_f32;
+    let min_x = ((cx - r - pad).floor() as i32).max(0);
+    let max_x = ((cx + r + pad).ceil() as i32).min(pw - 1);
+    let min_y = ((cy - r - pad).floor() as i32).max(0);
+    let max_y = ((cy + r + pad).ceil() as i32).min(ph - 1);
+    let pixels = pixmap.pixels_mut();
+    for py in min_y..=max_y {
+        let dy = (py as f32 + 0.5) - cy;
+        for px in min_x..=max_x {
+            let dx = (px as f32 + 0.5) - cx;
+            let dist = (dx * dx + dy * dy).sqrt();
+            if dist > r + 0.75 {
+                continue;
+            }
+            let cov = ((r + 0.75 - dist) / 1.5).clamp(0.0, 1.0);
+            if cov <= 0.0 {
+                continue;
+            }
+            let u = ((dx + r) / (2.0 * r)).clamp(0.0, 0.999999);
+            let v = ((dy + r) / (2.0 * r)).clamp(0.0, 0.999999);
+            let sx = ((u * 256.0) as usize).min(255);
+            let sy = ((v * 256.0) as usize).min(255);
+            let idx = (sy * 256 + sx) * 4;
+            let sr = rgba[idx] as f32 / 255.0;
+            let sg = rgba[idx + 1] as f32 / 255.0;
+            let sb = rgba[idx + 2] as f32 / 255.0;
+            let sa = (rgba[idx + 3] as f32 / 255.0) * cov;
+            if sa <= 0.0 {
+                continue;
+            }
+            let dst = &mut pixels[(py * pw + px) as usize];
+            let dr = dst.red() as f32 / 255.0;
+            let dg = dst.green() as f32 / 255.0;
+            let db = dst.blue() as f32 / 255.0;
+            let da = dst.alpha() as f32 / 255.0;
+            let inv = 1.0 - sa;
+            let out_a = sa + da * inv;
+            let out_r = (sr * sa + dr * da * inv) / out_a.max(1e-6);
+            let out_g = (sg * sa + dg * da * inv) / out_a.max(1e-6);
+            let out_b = (sb * sa + db * da * inv) / out_a.max(1e-6);
+            *dst = tiny_skia::Color::from_rgba(out_r, out_g, out_b, out_a)
+                .unwrap_or(tiny_skia::Color::TRANSPARENT)
+                .premultiply()
+                .to_color_u8();
+        }
+    }
+}
+
 /// `passwd -S` status field of the account: "P" (usable password), "NP" (no
 /// password), "L"/"LK" (locked). Returns None when it cannot be read.
 fn password_status(user: &str) -> Option<String> {
@@ -1017,7 +1094,7 @@ fn make_background(w: u32, h: u32, wallpaper: Option<&str>, light: bool) -> Vec<
 }
 
 struct Look {
-    username: String, password_len: usize, error: Option<String>, notice: Option<String>, busy: bool,
+    username: String, display_name: String, avatar: Option<std::sync::Arc<Vec<u8>>>, password_len: usize, error: Option<String>, notice: Option<String>, busy: bool,
     clock: String, date: String, accent: [u8; 3], wallpaper: Option<String>, login_mode: bool,
     live_bypass: bool, light: bool, show_password: bool, password_text: String, shake_dx: f32,
     power_open: bool, power_sel: Option<usize>, pointer: (f64, f64), success_t: f32, press_t: f32,
@@ -1072,28 +1149,81 @@ fn render_surface(
     let card = (layout.card.0, layout.card.1 + dy, layout.card.2, layout.card.3);
 
     // Soft shadow for card
-    fill_rounded_rect(&mut pixmap, card.0, card.1 + 10.0, card.2, card.3, 18.0, [0, 0, 0, 60]);
+    fill_rounded_rect(&mut pixmap, card.0, card.1 + 10.0, card.2, card.3, 24.0, [0, 0, 0, 60]);
     // Card
-    fill_rounded_rect(&mut pixmap, card.0, card.1, card.2, card.3, 18.0, card_rgba);
-    stroke_rounded_rect(&mut pixmap, card.0, card.1, card.2, card.3, 18.0, 1.0, card_border);
+    fill_rounded_rect(&mut pixmap, card.0, card.1, card.2, card.3, 24.0, card_rgba);
+    stroke_rounded_rect(&mut pixmap, card.0, card.1, card.2, card.3, 24.0, 1.0, card_border);
+    draw_line(
+        &mut pixmap,
+        card.0 + 24.0,
+        card.1 + 1.0,
+        card.0 + card.2 - 24.0,
+        card.1 + 1.0,
+        1.0,
+        [255, 255, 255, if look.light { 90 } else { 36 }],
+    );
 
     // Avatar
     let accent = look.accent;
     let avatar_cy = layout.avatar.1 + dy;
-    let avatar_light = [(accent[0] as f32 * 0.75 + 255.0 * 0.25) as u8, (accent[1] as f32 * 0.75 + 255.0 * 0.25) as u8, (accent[2] as f32 * 0.75 + 255.0 * 0.25) as u8];
-    fill_circle(&mut pixmap, layout.avatar.0, avatar_cy, layout.avatar.2, [accent[0], accent[1], accent[2], 255]);
-    fill_circle(&mut pixmap, layout.avatar.0, avatar_cy, layout.avatar.2 * 0.86, [avatar_light[0], avatar_light[1], avatar_light[2], 255]);
-    if let Some(font) = font_bold.as_ref().or(font_reg.as_ref()) {
-        let initial = look.username.chars().next().map(|c| c.to_uppercase().collect::<String>()).unwrap_or_default();
-        let size = layout.avatar.2 * 0.95;
-        draw_text_centered(&mut pixmap, font, &initial, size, layout.avatar.0, avatar_cy + size * 0.35, [255, 255, 255], 1.0);
+    let (acx, ar) = (layout.avatar.0, layout.avatar.2);
+    fill_circle(&mut pixmap, acx, avatar_cy, ar * 1.14, [accent[0], accent[1], accent[2], 56]);
+    fill_circle(&mut pixmap, acx, avatar_cy, ar * 1.05, [accent[0], accent[1], accent[2], 40]);
+    let deep: [f32; 3] = [18.0, 32.0, 86.0];
+    let dark = [
+        (accent[0] as f32 * 0.45 + deep[0] * 0.55) as u8,
+        (accent[1] as f32 * 0.45 + deep[1] * 0.55) as u8,
+        (accent[2] as f32 * 0.45 + deep[2] * 0.55) as u8,
+    ];
+    let _ = &look.username;
+    fill_circle(&mut pixmap, acx, avatar_cy, ar, [dark[0], dark[1], dark[2], 255]);
+    if let Some(avatar_rgba) = look.avatar.as_deref() {
+        draw_avatar_circle(&mut pixmap, avatar_rgba, acx, avatar_cy, ar);
+    } else {
+        fill_circle(&mut pixmap, acx - ar * 0.34, avatar_cy - ar * 0.42, ar * 0.34, [255, 255, 255, 52]);
+        let a = ar * 0.62;
+        let passes = [(ar * 0.20, [160, 210, 255, 90]), (ar * 0.13, [255, 255, 255, 255])];
+        let lemniscate_pt = |t: f32| -> (f32, f32) {
+            let s = t.sin();
+            let c = t.cos();
+            let denom = 1.0 + s * s;
+            (acx + a * c / denom, avatar_cy + a * s * c / denom)
+        };
+        for (thickness, color) in passes {
+            let mut prev = lemniscate_pt(0.0);
+            for i in 1..=72 {
+                let t = (i as f32 / 72.0) * std::f32::consts::TAU;
+                let cur = lemniscate_pt(t);
+                draw_line(&mut pixmap, prev.0, prev.1, cur.0, cur.1, thickness, color);
+                prev = cur;
+            }
+        }
+
+        if let Some(font) = font_bold.as_ref().or(font_reg.as_ref()) {
+            let initial = look
+                .display_name
+                .chars()
+                .next()
+                .map(|c| c.to_uppercase().collect::<String>())
+                .unwrap_or_default();
+            if !initial.is_empty() {
+                let bcx = acx + ar * 0.68;
+                let bcy = avatar_cy + ar * 0.68;
+                let br = (ar * 0.34).max(9.0);
+                fill_circle(&mut pixmap, bcx, bcy, br, [18, 32, 86, 255]);
+                stroke_circle(&mut pixmap, bcx, bcy, br, 1.2, [255, 255, 255, 160]);
+                let size = br * 1.05;
+                draw_text_centered(&mut pixmap, font, &initial, size, bcx, bcy + size * 0.35, [255, 255, 255], 1.0);
+            }
+        }
     }
+    stroke_circle(&mut pixmap, acx, avatar_cy, ar - 0.5, 1.2, [255, 255, 255, 110]);
 
     if look.live_bypass {
         let (ccx, ccardw) = (card.0 + card.2 / 2.0, card.2 - 32.0);
         if let Some(font) = font_bold.as_ref().or(font_reg.as_ref()) {
-            draw_text_fitted_centered(&mut pixmap, font, "Welcome to Infinity OS", layout.title_size, layout.title_size * 0.5, ccx, layout.title_baseline + dy, ccardw, text, 1.0);
-            draw_text_fitted_centered(&mut pixmap, font, &format!("Live session — {}", look.username), layout.subtitle_size, layout.subtitle_size * 0.5, ccx, layout.subtitle_baseline + dy, ccardw, dim, 1.0);
+            draw_text_fitted_centered(&mut pixmap, font, "Welcome to Infinity Linux", layout.title_size, layout.title_size * 0.5, ccx, layout.title_baseline + dy, ccardw, text, 1.0);
+            draw_text_fitted_centered(&mut pixmap, font, &format!("Live session — {}", look.display_name), layout.subtitle_size, layout.subtitle_size * 0.5, ccx, layout.subtitle_baseline + dy, ccardw, dim, 1.0);
         }
         let (bx, by, bw, bh) = (layout.enter_btn.0, layout.enter_btn.1 + dy, layout.enter_btn.2, layout.enter_btn.3);
         let press_shrink = look.press_t * 3.0;
@@ -1118,7 +1248,7 @@ fn render_surface(
         for (i, line) in lines.iter().enumerate().rev() { render_msg(line, h_y - (lines.len() - 1 - i) as f32 * 15.0, faint); }
     } else {
         if let Some(font) = font_reg {
-            draw_text_fitted_centered(&mut pixmap, font, &look.username, layout.user_size, layout.user_size * 0.5, cx, layout.user_baseline + dy, card.2 - 32.0, text, 1.0);
+            draw_text_fitted_centered(&mut pixmap, font, &look.display_name, layout.user_size, layout.user_size * 0.5, cx, layout.user_baseline + dy, card.2 - 32.0, text, 1.0);
         }
         let pw_y = layout.pw_box.1 + dy;
         let border_color = if look.error.is_some() {
@@ -1417,6 +1547,8 @@ struct State {
     auth_tx: Sender<Result<bool, String>>,
     auth_rx: Receiver<Result<bool, String>>,
     username: String,
+    display_name: String,
+    avatar: Option<std::sync::Arc<Vec<u8>>>,
     accent: [u8; 3],
     wallpaper: Option<String>,
     font_reg: Option<FontArc>,
@@ -1761,6 +1893,8 @@ fn render_all(state: &mut State, shm: &wl_shm::WlShm, qh: &QueueHandle<State>) {
     };
     let look_base = Look {
         username: state.username.clone(),
+        display_name: state.display_name.clone(),
+        avatar: state.avatar.clone(),
         password_len: state.password.chars().count(),
         error: state.error.clone(),
         notice: state.notice.clone(),
@@ -2209,6 +2343,17 @@ fn main() {
 
     let live_boot = is_live_boot();
     let live_bypass = login_mode && live_boot && username == "live";
+    let identity = system::user_identity();
+    let display_name = if identity.username == username {
+        identity.display_name
+    } else {
+        username.clone()
+    };
+    let avatar = if identity.username == username {
+        identity.avatar_path.as_deref().and_then(load_avatar_rgba)
+    } else {
+        None
+    };
     log(&format!(
         "mode: {} user={username} live_boot={live_boot} live_bypass={live_bypass}",
         if login_mode { "login-gate" } else { "lock" }
@@ -2295,6 +2440,8 @@ fn main() {
         auth_tx,
         auth_rx,
         username,
+        display_name,
+        avatar,
         accent,
         wallpaper,
         font_reg,
