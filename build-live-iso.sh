@@ -2124,26 +2124,36 @@ make_grub_boot_images() {
 
     cp "$embed_cfg_src" "$work_dir/grub-embed.cfg"
 
+    # GRUB 2.14 removed efi_uga; all_video/video_fb dropped for explicit drivers;
+    # --install-modules is required to avoid embedding all modules (which causes BIOS core overflow);
+    # output suppression removed so errors are visible in CI.
+    local efi_mods="part_gpt part_msdos iso9660 udf fat exfat ext2 search search_label search_fs_file search_fs_uuid configfile normal gfxmenu gfxterm png jpeg font efi_gop efifwsetup linux echo test true ls reboot halt"
+    local bios_mods="part_gpt part_msdos iso9660 udf fat exfat ext2 biosdisk search search_label search_fs_file search_fs_uuid configfile normal gfxmenu gfxterm png jpeg font vbe vga linux echo test true ls reboot halt"
+
     # Build standalone EFI image (x86_64-efi)
     log "Running grub-mkstandalone for UEFI..."
     chroot "$ROOTFS" grub-mkstandalone \
         -O x86_64-efi \
-        --modules="part_gpt part_msdos iso9660 udf fat exfat search search_label search_fs_file configfile normal gfxmenu gfxterm png jpeg font all_video video_fb efi_gop efi_uga linux echo test true ls reboot halt" \
+        --modules="$efi_mods" \
+        --install-modules="$efi_mods" \
         --locales="" \
         --fonts="" \
+        --themes="" \
         -o /tmp/grub_img_build/BOOTX64.EFI \
-        "boot/grub/grub.cfg=/tmp/grub_img_build/grub-embed.cfg" >/dev/null 2>&1 \
+        "boot/grub/grub.cfg=/tmp/grub_img_build/grub-embed.cfg" \
         || die "grub-mkstandalone failed for UEFI (x86_64-efi)"
 
     # Build standalone BIOS core image (i386-pc)
     log "Running grub-mkstandalone for BIOS..."
     chroot "$ROOTFS" grub-mkstandalone \
         -O i386-pc \
-        --modules="part_gpt part_msdos iso9660 udf fat exfat biosdisk search search_label search_fs_file configfile normal gfxmenu gfxterm png jpeg font all_video video_fb vbe vga linux echo test true ls reboot halt" \
+        --modules="$bios_mods" \
+        --install-modules="$bios_mods" \
         --locales="" \
         --fonts="" \
+        --themes="" \
         -o /tmp/grub_img_build/core.img \
-        "boot/grub/grub.cfg=/tmp/grub_img_build/grub-embed.cfg" >/dev/null 2>&1 \
+        "boot/grub/grub.cfg=/tmp/grub_img_build/grub-embed.cfg" \
         || die "grub-mkstandalone failed for BIOS (i386-pc)"
 
     # Copy EFI binary into ISO_ROOT
