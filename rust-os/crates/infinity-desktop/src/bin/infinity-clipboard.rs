@@ -188,10 +188,37 @@ impl eframe::App for ClipboardApp {
 
         self.check_copy_progress(ctx);
 
-        let custom_frame = Frame::none().fill(BG_COLOR);
+        let mut style = (*ctx.style()).clone();
+        for w in [
+            &mut style.visuals.widgets.noninteractive,
+            &mut style.visuals.widgets.inactive,
+            &mut style.visuals.widgets.hovered,
+            &mut style.visuals.widgets.active,
+            &mut style.visuals.widgets.open,
+        ] {
+            w.rounding = egui::Rounding::same(12.0);
+        }
+        style.visuals.window_rounding = egui::Rounding::same(18.0);
+        style.visuals.menu_rounding = egui::Rounding::same(18.0);
+        ctx.set_style(style);
+
+        let custom_frame = Frame::none()
+            .fill(BG_COLOR)
+            .inner_margin(egui::Margin::same(12.0));
 
         egui::CentralPanel::default().frame(custom_frame).show(ctx, |ui| {
-            ui.add_space(8.0);
+            Frame::none()
+                .fill(Color32::from_rgba_unmultiplied(28, 32, 44, 242))
+                .rounding(egui::Rounding::same(20.0))
+                .stroke(egui::Stroke::new(1.0_f32, Color32::from_white_alpha(42)))
+                .shadow(egui::Shadow {
+                    offset: egui::Vec2::new(0.0, 6.0),
+                    blur: 18.0,
+                    spread: 0.0,
+                    color: Color32::from_black_alpha(90),
+                })
+                .inner_margin(egui::Margin::same(14.0))
+                .show(ui, |ui| {
             render_header(ui, self, ctx);
             ui.add_space(8.0);
 
@@ -217,6 +244,7 @@ impl eframe::App for ClipboardApp {
             ui.add_space(4.0);
             ui.separator();
             render_footer(ui);
+            });
         });
     }
 }
@@ -255,7 +283,7 @@ fn render_header(ui: &mut egui::Ui, app: &mut ClipboardApp, ctx: &egui::Context)
 fn render_copy_progress(ui: &mut egui::Ui, copy: &ActiveCopy, accent: &Color32) {
     Frame::none()
         .fill(CARD_BG)
-        .rounding(6.0)
+        .rounding(14.0)
         .inner_margin(8.0)
         .show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -303,8 +331,8 @@ fn render_content_list(ui: &mut egui::Ui, app: &mut ClipboardApp, ctx: &egui::Co
 
             for entry in &filtered {
                 let card_frame = Frame::none()
-                    .fill(CARD_BG)
-                    .rounding(8.0)
+                    .fill(Color32::from_rgba_unmultiplied(34, 38, 52, 235))
+                    .rounding(14.0)
                     .stroke(egui::Stroke::new(1.0, CARD_BORDER))
                     .inner_margin(10.0);
 
