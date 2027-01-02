@@ -29,7 +29,7 @@ pub const ACCENT_RED: Color32 = Color32::from_rgb(0xF8, 0x71, 0x71);
 
 /// Version string shown in Settings. Must match `RELEASE` and the Cargo
 /// workspace version (`1.0.0-beta`).
-pub const OS_VERSION_NAME: &str = "Infinity OS 1.0 Beta";
+pub const OS_VERSION_NAME: &str = "Infinity Linux 1.0 Beta";
 pub const OS_VERSION_NUMBER: &str = "1.0.0-beta";
 
 pub fn config_dir() -> PathBuf {
@@ -65,6 +65,9 @@ pub fn home_dir() -> PathBuf {
 }
 
 static SETTINGS_LIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static CARD_CORNER_RADIUS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(16);
+static CARD_OPACITY_PCT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(92);
+static CARD_ACCENT_RGB: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x0063_E2FF);
 
 pub fn light_mode() -> bool {
     SETTINGS_LIGHT.load(std::sync::atomic::Ordering::Relaxed)
@@ -72,6 +75,43 @@ pub fn light_mode() -> bool {
 
 pub fn set_light_mode(light: bool) {
     SETTINGS_LIGHT.store(light, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn pack_rgb(c: Color32) -> u32 {
+    ((c.r() as u32) << 16) | ((c.g() as u32) << 8) | (c.b() as u32)
+}
+
+fn unpack_rgb(v: u32) -> Color32 {
+    Color32::from_rgb(((v >> 16) & 0xFF) as u8, ((v >> 8) & 0xFF) as u8, (v & 0xFF) as u8)
+}
+
+fn blend_color(base: Color32, target: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let mix = |a: u8, b: u8| -> u8 {
+        ((a as f32) * (1.0 - t) + (b as f32) * t).round().clamp(0.0, 255.0) as u8
+    };
+    Color32::from_rgba_unmultiplied(
+        mix(base.r(), target.r()),
+        mix(base.g(), target.g()),
+        mix(base.b(), target.b()),
+        base.a(),
+    )
+}
+
+pub fn set_card_style(corner_radius: u32, card_opacity: u32, accent: Color32) {
+    use std::sync::atomic::Ordering::Relaxed;
+    CARD_CORNER_RADIUS.store(corner_radius.clamp(0, 24), Relaxed);
+    CARD_OPACITY_PCT.store(card_opacity.clamp(55, 100), Relaxed);
+    CARD_ACCENT_RGB.store(pack_rgb(accent), Relaxed);
+}
+
+pub fn card_style() -> (f32, u32, Color32) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let r = CARD_CORNER_RADIUS.load(Relaxed).clamp(0, 24) as f32;
+    let op = CARD_OPACITY_PCT.load(Relaxed).clamp(55, 100);
+    let raw = CARD_ACCENT_RGB.load(Relaxed);
+    let accent = if raw == 0 { ACCENT } else { unpack_rgb(raw) };
+    (r, op, accent)
 }
 
 #[derive(Clone, Copy)]
@@ -145,10 +185,18 @@ pub fn apply_theme_light(ctx: &egui::Context, light: bool) {
         egui::Visuals::dark()
     };
     visuals.override_text_color = Some(pal.text);
-    visuals.panel_fill = pal.canvas;
-    visuals.window_fill = pal.surface;
-    visuals.window_stroke = Stroke::new(1.0, pal.border);
-    visuals.window_rounding = Rounding::same(12.0);
+    visuals.panel_fill = Color32::from_rgba_unmultiplied(pal.canvas.r(), pal.canvas.g(), pal.canvas.b(), 240);
+    visuals.window_fill = Color32::from_rgba_unmultiplied(pal.surface.r(), pal.surface.g(), pal.surface.b(), 240);
+    visuals.window_stroke = Stroke::new(
+        1.0,
+        if light {
+            Color32::from_black_alpha(48)
+        } else {
+            Color32::from_white_alpha(48)
+        },
+    );
+    visuals.window_rounding = Rounding::same(18.0);
+    visuals.menu_rounding = Rounding::same(18.0);
     visuals.window_shadow = Shadow {
         offset: Vec2::new(0.0, 12.0),
         blur: 32.0,
@@ -162,14 +210,14 @@ pub fn apply_theme_light(ctx: &egui::Context, light: bool) {
     };
     visuals.faint_bg_color = pal.elevated;
     visuals.selection = egui::style::Selection {
-        bg_fill: Color32::from_rgba_unmultiplied(0x63, 0xE2, 0xFF, 70),
-        stroke: Stroke::new(1.0, ACCENT),
+        bg_fill: Color32::from_rgba_unmultiplied(0x63, 0xE2, 0xFF, 52),
+        stroke: Stroke::new(1.0, Color32::from_rgba_unmultiplied(0x63, 0xE2, 0xFF, 140)),
     };
     let inactive = egui::style::WidgetVisuals {
         bg_fill: pal.elevated,
         weak_bg_fill: pal.elevated,
         bg_stroke: Stroke::new(1.0, pal.border),
-        rounding: Rounding::same(7.0),
+        rounding: Rounding::same(12.0),
         fg_stroke: Stroke::new(1.0, pal.text),
         expansion: 0.0,
     };
@@ -181,7 +229,7 @@ pub fn apply_theme_light(ctx: &egui::Context, light: bool) {
         } else {
             Color32::from_white_alpha(40)
         }),
-        rounding: Rounding::same(7.0),
+        rounding: Rounding::same(12.0),
         fg_stroke: Stroke::new(1.0, pal.text),
         expansion: 0.0,
     };
@@ -205,18 +253,35 @@ pub fn apply_theme(ctx: &egui::Context) {
     apply_theme_light(ctx, resolve_light(&read_config(), "theme_settings"));
 }
 
-/// A card with the Windows 11 settings style: rounded surface, thin border.
+/// A glassy rounded card with subtle accent tint, soft shadow, and accent bar header.
 pub fn card(ui: &mut egui::Ui, title: &str, add_contents: impl FnOnce(&mut egui::Ui)) {
     let pal = palette();
+    let (radius, opacity_pct, accent) = card_style();
+    let alpha = ((opacity_pct * 255) / 100).clamp(0, 255) as u8;
+    let tinted = blend_color(pal.surface, accent, 0.06);
+    let fill = Color32::from_rgba_unmultiplied(tinted.r(), tinted.g(), tinted.b(), alpha);
+    let border = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 56);
+    let shadow_alpha = if pal.light { 22 } else { 44 };
     egui::Frame::none()
-        .fill(pal.surface)
-        .rounding(Rounding::same(10.0))
-        .stroke(Stroke::new(1.0, pal.border))
+        .fill(fill)
+        .rounding(Rounding::same(radius))
+        .stroke(Stroke::new(1.0, border))
         .inner_margin(Margin::same(16.0))
+        .shadow(Shadow {
+            offset: Vec2::new(0.0, 3.0),
+            blur: 10.0,
+            spread: 0.0,
+            color: Color32::from_rgba_unmultiplied(0, 0, 0, shadow_alpha),
+        })
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(egui::RichText::new(title).size(15.5).strong().color(pal.text));
-            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                let (bar_rect, _) = ui.allocate_exact_size(Vec2::new(4.0, 16.0), egui::Sense::hover());
+                ui.painter().rect_filled(bar_rect, Rounding::same(2.0), accent);
+                ui.add_space(4.0);
+                ui.label(egui::RichText::new(title).size(15.5).strong().color(pal.text));
+            });
+            ui.add_space(6.0);
             add_contents(ui);
         });
     ui.add_space(10.0);
@@ -234,6 +299,7 @@ pub fn button(ui: &mut egui::Ui, text: &str) -> bool {
     ui.add(
         egui::Button::new(egui::RichText::new(text).size(13.0).color(pal.text))
             .fill(pal.elevated)
+            .rounding(Rounding::same(12.0))
             .min_size(Vec2::new(86.0, 32.0)),
     )
     .clicked()
@@ -244,6 +310,7 @@ pub fn primary_button(ui: &mut egui::Ui, text: &str, enabled: bool) -> bool {
         enabled,
         egui::Button::new(egui::RichText::new(text).size(13.0).strong().color(Color32::WHITE))
             .fill(ACCENT_BLUE)
+            .rounding(Rounding::same(12.0))
             .min_size(Vec2::new(92.0, 32.0)),
     )
     .clicked()
@@ -734,10 +801,17 @@ pub fn stat_tile(
     value: &str,
     bar: Option<(f32, Color32)>,
 ) {
+    let pal = palette();
+    let (radius, opacity_pct, accent) = card_style();
+    let tile_radius = (radius.round() as u32).saturating_sub(4).max(4) as f32;
+    let alpha = ((opacity_pct * 255) / 100).clamp(0, 255) as u8;
+    let tinted = blend_color(pal.elevated, accent, 0.07);
+    let fill = Color32::from_rgba_unmultiplied(tinted.r(), tinted.g(), tinted.b(), alpha);
+    let border = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 48);
     egui::Frame::none()
-        .fill(palette().elevated)
-        .rounding(Rounding::same(9.0))
-        .stroke(Stroke::new(1.0, palette().border))
+        .fill(fill)
+        .rounding(Rounding::same(tile_radius))
+        .stroke(Stroke::new(1.0, border))
         .inner_margin(Margin::same(12.0))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -884,4 +958,183 @@ pub fn toggle_row(ui: &mut egui::Ui, checked: &mut bool, title: &str, descriptio
         });
     ui.add_space(4.0);
     changed
+}
+
+pub fn sanitize_display_name(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > 64 {
+        return None;
+    }
+    if trimmed.chars().any(|c| c.is_control() || c == ':' || c == ',') {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+pub fn validate_new_password(pw: &str) -> Result<(), &'static str> {
+    let len = pw.chars().count();
+    if len < 8 || len > 256 {
+        return Err("Password must be between 8 and 256 characters");
+    }
+    if pw.chars().any(|c| c == '\0' || c == '\r' || c == '\n') {
+        return Err("Password must not contain NUL, CR, or LF");
+    }
+    Ok(())
+}
+
+pub fn avatar_image_kind(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) {
+        Some("png")
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("jpg")
+    } else {
+        None
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UserIdentity {
+    pub username: String,
+    pub display_name: String,
+    pub home: PathBuf,
+    pub avatar_path: Option<PathBuf>,
+}
+
+pub fn resolve_display_name(config: Option<&str>, gecos: &str, username: &str) -> String {
+    if let Some(name) = config.and_then(sanitize_display_name) {
+        return name;
+    }
+    let gecos_first = gecos.split(',').next().unwrap_or("");
+    if let Some(name) = sanitize_display_name(gecos_first) {
+        return name;
+    }
+    username.to_string()
+}
+
+fn expand_home_tilde(raw: &str, home: &PathBuf) -> PathBuf {
+    let trimmed = raw.trim();
+    if trimmed == "~" {
+        return home.clone();
+    }
+    if let Some(rest) = trimmed.strip_prefix("~/") {
+        return home.join(rest);
+    }
+    PathBuf::from(trimmed)
+}
+
+pub fn user_identity() -> UserIdentity {
+    let fallback_home = home_dir();
+    let uid = unsafe { libc::getuid() };
+    let mut found_name: Option<String> = None;
+    let mut found_gecos: String = String::new();
+    let mut found_home: Option<PathBuf> = None;
+
+    if let Ok(passwd) = fs::read_to_string("/etc/passwd") {
+        for line in passwd.lines() {
+            let mut fields = line.split(':');
+            let name = fields.next().unwrap_or("");
+            let _pass = fields.next();
+            let id = fields.next().unwrap_or("");
+            let _gid = fields.next();
+            let gecos = fields.next().unwrap_or("");
+            let dir = fields.next().unwrap_or("");
+            if !name.is_empty() && id.parse::<u32>().ok() == Some(uid) {
+                found_name = Some(name.to_string());
+                found_gecos = gecos.to_string();
+                if !dir.is_empty() {
+                    found_home = Some(PathBuf::from(dir));
+                }
+                break;
+            }
+        }
+    }
+
+    let username = found_name.unwrap_or_else(|| "live".to_string());
+    let home = found_home.unwrap_or(fallback_home);
+
+    let cfg = read_config();
+    let cfg_display = cfg.get("display_name").map(|s| s.as_str());
+    let display_name = resolve_display_name(cfg_display, &found_gecos, &username);
+
+    let mut avatar_path: Option<PathBuf> = None;
+    if let Some(cfg_avatar) = cfg.get("avatar").map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        let candidate = expand_home_tilde(cfg_avatar, &home);
+        if candidate.is_file() {
+            avatar_path = Some(candidate);
+        }
+    }
+    if avatar_path.is_none() {
+        let face = home.join(".face");
+        if face.is_file() {
+            avatar_path = Some(face);
+        } else {
+            let face_icon = home.join(".face.icon");
+            if face_icon.is_file() {
+                avatar_path = Some(face_icon);
+            }
+        }
+    }
+
+    UserIdentity {
+        username,
+        display_name,
+        home,
+        avatar_path,
+    }
+}
+
+#[cfg(test)]
+mod identity_tests {
+    use super::*;
+
+    #[test]
+    fn test_sanitize_display_name() {
+        assert_eq!(sanitize_display_name("  Alice Smith  "), Some("Alice Smith".to_string()));
+        assert_eq!(sanitize_display_name(""), None);
+        assert_eq!(sanitize_display_name("   "), None);
+        assert_eq!(sanitize_display_name("Bad:Name"), None);
+        assert_eq!(sanitize_display_name("Bad,Name"), None);
+        assert_eq!(sanitize_display_name("Bad\nName"), None);
+        let long = "a".repeat(65);
+        assert_eq!(sanitize_display_name(&long), None);
+        let max_ok = "a".repeat(64);
+        assert_eq!(sanitize_display_name(&max_ok), Some(max_ok));
+    }
+
+    #[test]
+    fn test_validate_new_password() {
+        assert!(validate_new_password("12345678").is_ok());
+        assert!(validate_new_password("1234567").is_err());
+        assert!(validate_new_password(&"x".repeat(257)).is_err());
+        assert!(validate_new_password("valid\0pass").is_err());
+        assert!(validate_new_password("valid\rpass").is_err());
+        assert!(validate_new_password("valid\npass").is_err());
+    }
+
+    #[test]
+    fn test_avatar_image_kind() {
+        assert_eq!(
+            avatar_image_kind(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00]),
+            Some("png")
+        );
+        assert_eq!(avatar_image_kind(&[0xFF, 0xD8, 0xFF, 0xE0]), Some("jpg"));
+        assert_eq!(avatar_image_kind(&[0x00, 0x01, 0x02]), None);
+        assert_eq!(avatar_image_kind(&[]), None);
+    }
+
+    #[test]
+    fn test_resolve_display_name() {
+        assert_eq!(
+            resolve_display_name(Some("Custom Name"), "Gecos Name,Room,123", "jdoe"),
+            "Custom Name"
+        );
+        assert_eq!(
+            resolve_display_name(Some("Invalid:Name"), "Gecos Name,Room,123", "jdoe"),
+            "Gecos Name"
+        );
+        assert_eq!(
+            resolve_display_name(None, ",Room,123", "jdoe"),
+            "jdoe"
+        );
+    }
 }
