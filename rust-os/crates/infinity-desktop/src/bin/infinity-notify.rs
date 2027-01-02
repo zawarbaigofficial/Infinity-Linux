@@ -104,7 +104,7 @@ impl Notifications {
 
     fn get_server_information(&self) -> (String, String, String, String) {
         (
-            "Infinity OS".to_string(),
+            "Infinity Linux".to_string(),
             "infinity-notify".to_string(),
             env!("CARGO_PKG_VERSION").to_string(),
             "1.2".to_string(),
