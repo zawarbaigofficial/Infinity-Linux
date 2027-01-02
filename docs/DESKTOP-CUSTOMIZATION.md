@@ -127,7 +127,22 @@ need a server titlebar.
 | `Super+A` | Maximize / restore |
 | `Super+Left/Right/Up/Down` | Snap window to edge |
 | `Super+1..4` / `Super+Shift+1..4` | Switch workspace / move window to workspace |
+| `Super+Shift+H/V` | Split snap toggle top/left half; press again to float |
+| `Super+Shift+F` | Fullscreen |
+| `Super+Shift+Space` | Float/restore |
+| `Super+C` | Center snap |
+| `Super+Shift+arrows` | Move window |
+| `Super+Alt+arrows` and `Super+J/K` | Cycle focus |
+| `Super+Ctrl+Shift+arrows` | Resize window |
+| `Super+[` and `Super+]` | Previous/next workspace |
+| `Super+Shift+[` and `Super+Shift+]` | Move window to previous/next workspace |
+| `Super+Ctrl+1..4` | Move window and follow |
+| `Super+T` | Pin always-on-top |
+| `Super+Shift+T` | Sticky on all workspaces |
+| `Alt+grave` | Same-app window switch |
 | `Print`, `Alt+Print`, `Super+Shift+S` | Screenshot with `grim` |
+
+Shift variants are used because `Super+F/V/H/Space` already open Files/clipboard, minimize, and Start. Gaps default to core gap 8 with 2px borders, drop shadows, `cornerRadius` 12 and a snapping overlay. Settings > Personalization > Window management toggles `wm_tiling_gaps`, `wm_gap_px` (0-24), `wm_workspaces` and `wm_workspace_count` (2-4) in `settings.conf`; changes apply live via `labwc reconfigure` and the session script reapplies them at boot. `labwc` is a stacking compositor: there is no automatic tiling layout and no spatial directional focus (focus cycling instead), and float means unsnap/unmaximize restore.
 
 The taskbar lists real open windows on its left side (or after the pinned apps
 when left-aligned). Click a window to focus it (or minimize the active one),
