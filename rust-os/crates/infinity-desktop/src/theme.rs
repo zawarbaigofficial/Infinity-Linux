@@ -140,6 +140,150 @@ pub fn smooth_palette(light: bool) -> Palette {
     }
 }
 
+/// Glass tint applied on top of the smooth/classic palette when the
+/// `taskbar_glass` setting is not "default". Fills become translucent glass
+/// colours, borders become bright/shiny and text follows the glass for
+/// contrast (white glass -> dark text, dark/coloured glass -> light text).
+pub fn glass_palette(base: Palette, glass: &str) -> Palette {
+    let mut p = base;
+    match glass {
+        "default" | "" => p,
+        "transparent" => {
+            let tint = if p.light {
+                Color32::from_rgb(240, 245, 250)
+            } else {
+                Color32::from_rgb(18, 24, 36)
+            };
+            let mix_factor = if p.light { 0.15 } else { 0.25 };
+            let mix_c = |c: Color32, f: f32, a: u8| {
+                Color32::from_rgba_unmultiplied(
+                    ((c.r() as f32 * (1.0 - f) + tint.r() as f32 * f)) as u8,
+                    ((c.g() as f32 * (1.0 - f) + tint.g() as f32 * f)) as u8,
+                    ((c.b() as f32 * (1.0 - f) + tint.b() as f32 * f)) as u8,
+                    a,
+                )
+            };
+            p.panel_acrylic = mix_c(p.panel, mix_factor, 95);
+            p.panel = p.panel_acrylic;
+            p.acrylic = mix_c(p.surface, mix_factor, 105);
+            p.popup = mix_c(p.popup, mix_factor, 120);
+            p.surface = mix_c(p.surface, mix_factor, 110);
+            p.elevated = mix_c(p.elevated, mix_factor, 130);
+            p.hover = mix_c(p.hover, mix_factor, 150);
+            p.menu_hover = mix_c(p.menu_hover, mix_factor, 140);
+            p.border = if p.light {
+                Color32::from_rgba_unmultiplied(40, 50, 70, 70)
+            } else {
+                Color32::from_rgba_unmultiplied(220, 230, 255, 60)
+            };
+            p.border_strong = if p.light {
+                Color32::from_rgba_unmultiplied(20, 30, 50, 120)
+            } else {
+                Color32::from_rgba_unmultiplied(255, 255, 255, 190)
+            };
+            p.separator = if p.light {
+                Color32::from_rgba_unmultiplied(30, 40, 60, 90)
+            } else {
+                Color32::from_rgba_unmultiplied(200, 215, 240, 90)
+            };
+            p
+        }
+        "pink" => {
+            p.panel_acrylic = Color32::from_rgba_unmultiplied(0xF7, 0xB8, 0xD8, 160);
+            p.acrylic = Color32::from_rgba_unmultiplied(0xF6, 0xB2, 0xD4, 165);
+            p.popup = Color32::from_rgba_unmultiplied(0xF9, 0xC4, 0xDF, 170);
+            p.surface = Color32::from_rgba_unmultiplied(0xF4, 0xAE, 0xD0, 165);
+            p.elevated = Color32::from_rgba_unmultiplied(0xFB, 0xCC, 0xE4, 175);
+            p.hover = Color32::from_rgba_unmultiplied(0xFD, 0xDB, 0xEB, 190);
+            p.menu_hover = Color32::from_rgba_unmultiplied(0xFD, 0xDB, 0xEB, 185);
+            p.border_strong = Color32::from_rgba_unmultiplied(0xFF, 0xE9, 0xF4, 210);
+            p.separator = Color32::from_rgba_unmultiplied(0xB8, 0x54, 0x8A, 110);
+            // Pale pink: dark text stays readable.
+            p.text = Color32::from_rgb(0x3D, 0x12, 0x28);
+            p.text_dim = Color32::from_rgb(0x6E, 0x2E, 0x50);
+            p.light = true;
+            p
+        }
+        "blue" => {
+            p.panel_acrylic = Color32::from_rgba_unmultiplied(0x1C, 0x3A, 0x6E, 170);
+            p.acrylic = Color32::from_rgba_unmultiplied(0x18, 0x33, 0x64, 175);
+            p.popup = Color32::from_rgba_unmultiplied(0x20, 0x40, 0x78, 180);
+            p.surface = Color32::from_rgba_unmultiplied(0x19, 0x36, 0x66, 170);
+            p.elevated = Color32::from_rgba_unmultiplied(0x28, 0x4A, 0x84, 185);
+            p.hover = Color32::from_rgba_unmultiplied(0x30, 0x56, 0x94, 195);
+            p.menu_hover = Color32::from_rgba_unmultiplied(0x30, 0x56, 0x94, 190);
+            p.border_strong = Color32::from_rgba_unmultiplied(0x9E, 0xC8, 0xFF, 200);
+            p.separator = Color32::from_rgba_unmultiplied(0x9E, 0xC8, 0xFF, 100);
+            p.text = Color32::from_rgb(0xEC, 0xF4, 0xFE);
+            p.text_dim = Color32::from_rgb(0xB6, 0xCE, 0xEC);
+            p.light = false;
+            p
+        }
+        "white" => {
+            p.panel_acrylic = Color32::from_rgba_unmultiplied(0xF4, 0xF6, 0xFA, 200);
+            p.acrylic = Color32::from_rgba_unmultiplied(0xF0, 0xF3, 0xF8, 200);
+            p.popup = Color32::from_rgba_unmultiplied(0xF8, 0xFA, 0xFD, 205);
+            p.surface = Color32::from_rgba_unmultiplied(0xE9, 0xED, 0xF4, 195);
+            p.elevated = Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 210);
+            p.hover = Color32::from_rgba_unmultiplied(0xE2, 0xE8, 0xF2, 215);
+            p.menu_hover = Color32::from_rgba_unmultiplied(0xE2, 0xE8, 0xF2, 210);
+            p.border_strong = Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 220);
+            p.separator = Color32::from_rgba_unmultiplied(0x50, 0x5C, 0x70, 110);
+            p.text = Color32::from_rgb(0x16, 0x1C, 0x2A);
+            p.text_dim = Color32::from_rgb(0x48, 0x54, 0x6A);
+            p.light = true;
+            p
+        }
+        "dark" => {
+            p.panel_acrylic = Color32::from_rgba_unmultiplied(0x10, 0x14, 0x1C, 185);
+            p.acrylic = Color32::from_rgba_unmultiplied(0x0D, 0x11, 0x18, 190);
+            p.popup = Color32::from_rgba_unmultiplied(0x15, 0x1A, 0x24, 195);
+            p.surface = Color32::from_rgba_unmultiplied(0x12, 0x16, 0x20, 185);
+            p.elevated = Color32::from_rgba_unmultiplied(0x1E, 0x24, 0x30, 195);
+            p.hover = Color32::from_rgba_unmultiplied(0x28, 0x30, 0x3E, 205);
+            p.menu_hover = Color32::from_rgba_unmultiplied(0x28, 0x30, 0x3E, 200);
+            p.border_strong = Color32::from_rgba_unmultiplied(0xD6, 0xE2, 0xF2, 190);
+            p.separator = Color32::from_rgba_unmultiplied(0xD6, 0xE2, 0xF2, 95);
+            p.text = Color32::from_rgb(0xF2, 0xF6, 0xFC);
+            p.text_dim = Color32::from_rgb(0xBE, 0xC8, 0xDA);
+            p.light = false;
+            p
+        }
+        "purple" => {
+            p.panel_acrylic = Color32::from_rgba_unmultiplied(0x37, 0x25, 0x61, 170);
+            p.acrylic = Color32::from_rgba_unmultiplied(0x31, 0x20, 0x59, 175);
+            p.popup = Color32::from_rgba_unmultiplied(0x3F, 0x2B, 0x6B, 180);
+            p.surface = Color32::from_rgba_unmultiplied(0x33, 0x22, 0x5B, 170);
+            p.elevated = Color32::from_rgba_unmultiplied(0x45, 0x30, 0x74, 185);
+            p.hover = Color32::from_rgba_unmultiplied(0x51, 0x3A, 0x82, 195);
+            p.menu_hover = Color32::from_rgba_unmultiplied(0x51, 0x3A, 0x82, 190);
+            p.border_strong = Color32::from_rgba_unmultiplied(0xD9, 0xC5, 0xFF, 200);
+            p.separator = Color32::from_rgba_unmultiplied(0xD9, 0xC5, 0xFF, 100);
+            p.text = Color32::from_rgb(0xF3, 0xEE, 0xFD);
+            p.text_dim = Color32::from_rgb(0xCE, 0xC2, 0xE8);
+            p.light = false;
+            p
+        }
+        "mint" => {
+            p.panel_acrylic = Color32::from_rgba_unmultiplied(0xBE, 0xE8, 0xD4, 165);
+            p.acrylic = Color32::from_rgba_unmultiplied(0xB8, 0xE4, 0xCF, 170);
+            p.popup = Color32::from_rgba_unmultiplied(0xCA, 0xEE, 0xDB, 175);
+            p.surface = Color32::from_rgba_unmultiplied(0xB4, 0xE0, 0xCA, 170);
+            p.elevated = Color32::from_rgba_unmultiplied(0xD4, 0xF0, 0xE2, 180);
+            p.hover = Color32::from_rgba_unmultiplied(0xDE, 0xF4, 0xE8, 190);
+            p.menu_hover = Color32::from_rgba_unmultiplied(0xDE, 0xF4, 0xE8, 185);
+            p.border_strong = Color32::from_rgba_unmultiplied(0xF0, 0xFF, 0xF7, 215);
+            p.separator = Color32::from_rgba_unmultiplied(0x2E, 0x6B, 0x50, 110);
+            // Pale mint: dark text stays readable.
+            p.text = Color32::from_rgb(0x10, 0x2E, 0x22);
+            p.text_dim = Color32::from_rgb(0x2E, 0x54, 0x44);
+            p.light = true;
+            p
+        }
+        _ => p,
+    }
+}
+
 pub fn apply(ctx: &egui::Context) {
     apply_mode(ctx, false);
 }
@@ -178,24 +322,24 @@ pub fn apply_palette(ctx: &egui::Context, pal: &Palette) {
     visuals.panel_fill = pal.panel;
     visuals.window_fill = pal.popup;
     visuals.window_stroke = Stroke::new(1.0, pal.border);
-    visuals.window_rounding = Rounding::same(12.0);
+    visuals.window_rounding = Rounding::same(18.0);
     visuals.window_shadow = window_shadow();
-    visuals.menu_rounding = Rounding::same(12.0);
+    visuals.menu_rounding = Rounding::same(18.0);
     visuals.popup_shadow = popup_shadow();
     visuals.extreme_bg_color = if light { Color32::from_rgb(0xFF,0xFF,0xFF) } else { Color32::from_rgb(0x0C, 0x0E, 0x14) };
     visuals.faint_bg_color = pal.surface;
     visuals.code_bg_color = pal.elevated;
     visuals.hyperlink_color = ACCENT_CYAN;
     visuals.selection = egui::style::Selection {
-        bg_fill: Color32::from_rgba_unmultiplied(0x63, 0xE2, 0xFF, 70),
-        stroke: Stroke::new(1.0, ACCENT_CYAN),
+        bg_fill: Color32::from_rgba_unmultiplied(0x63, 0xE2, 0xFF, 52),
+        stroke: Stroke::new(1.0, Color32::from_rgba_unmultiplied(0x63, 0xE2, 0xFF, 140)),
     };
 
     let noninteractive = egui::style::WidgetVisuals {
         bg_fill: pal.surface,
         weak_bg_fill: pal.surface,
         bg_stroke: Stroke::new(1.0, pal.border),
-        rounding: Rounding::same(8.0),
+        rounding: Rounding::same(12.0),
         fg_stroke: Stroke::new(1.0, pal.text),
         expansion: 0.0,
     };
@@ -203,7 +347,7 @@ pub fn apply_palette(ctx: &egui::Context, pal: &Palette) {
         bg_fill: pal.elevated,
         weak_bg_fill: pal.elevated,
         bg_stroke: Stroke::new(1.0, pal.border),
-        rounding: Rounding::same(8.0),
+        rounding: Rounding::same(12.0),
         fg_stroke: Stroke::new(1.0, pal.text),
         expansion: 0.0,
     };
@@ -211,7 +355,7 @@ pub fn apply_palette(ctx: &egui::Context, pal: &Palette) {
         bg_fill: pal.hover,
         weak_bg_fill: pal.hover,
         bg_stroke: Stroke::new(1.0, pal.border_strong),
-        rounding: Rounding::same(8.0),
+        rounding: Rounding::same(12.0),
         fg_stroke: Stroke::new(1.0, pal.text),
         expansion: 0.0,
     };
@@ -219,7 +363,7 @@ pub fn apply_palette(ctx: &egui::Context, pal: &Palette) {
         bg_fill: if light { pal.hover } else { ACTIVE },
         weak_bg_fill: if light { pal.hover } else { ACTIVE },
         bg_stroke: Stroke::new(1.0, pal.border_strong),
-        rounding: Rounding::same(8.0),
+        rounding: Rounding::same(12.0),
         fg_stroke: Stroke::new(1.0, pal.text),
         expansion: 0.0,
     };
@@ -242,17 +386,19 @@ pub fn apply_menu_visuals(ui: &mut egui::Ui, pal: &Palette) {
     visuals.panel_fill = pal.popup;
     visuals.window_fill = pal.popup;
     visuals.window_stroke = Stroke::new(1.0, pal.border_strong);
+    visuals.window_rounding = Rounding::same(18.0);
+    visuals.menu_rounding = Rounding::same(18.0);
     visuals.extreme_bg_color = if pal.light { Color32::WHITE } else { Color32::from_rgb(0x0C, 0x0E, 0x14) };
     visuals.faint_bg_color = pal.surface;
     visuals.code_bg_color = pal.elevated;
     visuals.hyperlink_color = if pal.light { ACCENT_BLUE } else { ACCENT_CYAN };
-    visuals.selection.bg_fill = ACCENT_CYAN.linear_multiply(0.3);
+    visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(0x63, 0xE2, 0xFF, 52);
 
     let noninteractive = egui::style::WidgetVisuals {
         bg_fill: pal.surface,
         weak_bg_fill: pal.surface,
         bg_stroke: Stroke::new(1.0, pal.border),
-        rounding: Rounding::same(8.0),
+        rounding: Rounding::same(12.0),
         fg_stroke: Stroke::new(1.0, pal.text),
         expansion: 0.0,
     };
@@ -260,7 +406,7 @@ pub fn apply_menu_visuals(ui: &mut egui::Ui, pal: &Palette) {
         bg_fill: pal.elevated,
         weak_bg_fill: pal.elevated,
         bg_stroke: Stroke::new(1.0, pal.border),
-        rounding: Rounding::same(8.0),
+        rounding: Rounding::same(12.0),
         fg_stroke: Stroke::new(1.0, pal.text),
         expansion: 0.0,
     };
@@ -268,7 +414,7 @@ pub fn apply_menu_visuals(ui: &mut egui::Ui, pal: &Palette) {
         bg_fill: pal.hover,
         weak_bg_fill: pal.hover,
         bg_stroke: Stroke::new(1.0, pal.border_strong),
-        rounding: Rounding::same(8.0),
+        rounding: Rounding::same(12.0),
         fg_stroke: Stroke::new(1.0, pal.text),
         expansion: 0.0,
     };
@@ -276,7 +422,7 @@ pub fn apply_menu_visuals(ui: &mut egui::Ui, pal: &Palette) {
         bg_fill: if pal.light { pal.hover } else { ACTIVE },
         weak_bg_fill: if pal.light { pal.hover } else { ACTIVE },
         bg_stroke: Stroke::new(1.0, pal.border_strong),
-        rounding: Rounding::same(8.0),
+        rounding: Rounding::same(12.0),
         fg_stroke: Stroke::new(1.0, pal.text),
         expansion: 0.0,
     };
@@ -293,7 +439,7 @@ pub fn apply_menu_visuals(ui: &mut egui::Ui, pal: &Palette) {
 pub fn menu_frame(pal: &Palette) -> egui::Frame {
     egui::Frame {
         fill: pal.acrylic,
-        rounding: Rounding::same(12.0),
+        rounding: Rounding::same(17.0),
         stroke: Stroke::new(1.0, pal.border_strong),
         inner_margin: Margin::symmetric(6.0, 8.0),
         shadow: popup_shadow(),
@@ -486,6 +632,54 @@ mod menu_tests {
             let cp = palette(light);
             assert!(sp.border.a() > cp.border.a(), "smooth border alpha should exceed classic for light={}", light);
             assert_ne!(sp.panel_acrylic, cp.panel_acrylic);
+        }
+    }
+
+    #[test]
+    fn test_glass_palette() {
+        let glasses = ["transparent", "pink", "blue", "white", "dark", "purple", "mint"];
+        for &light in &[true, false] {
+            let base = smooth_palette(light);
+            let default_p = glass_palette(base.clone(), "default");
+            assert_eq!(default_p.panel_acrylic, base.panel_acrylic);
+            assert_eq!(default_p.text, base.text);
+    
+            for &g in &glasses {
+                let gp = glass_palette(base.clone(), g);
+                assert_ne!(gp.panel_acrylic, base.panel_acrylic);
+                assert!(gp.panel_acrylic.a() < 245);
+                assert!(gp.acrylic.a() < 245);
+                assert!(gp.popup.a() < 245);
+                assert!(gp.surface.a() < 245);
+                assert!(gp.elevated.a() < 245);
+            }
+    
+            let white_gp = glass_palette(base.clone(), "white");
+            let white_bg = composite(white_gp.panel_acrylic, Color32::WHITE);
+            assert!(luminance(white_gp.text) < 0.1);
+            assert!(contrast_ratio(white_gp.text, white_bg) >= 4.5);
+    
+            let dark_gp = glass_palette(base.clone(), "dark");
+            let dark_bg = composite(dark_gp.panel_acrylic, Color32::BLACK);
+            assert!(luminance(dark_gp.text) > 0.7);
+            assert!(contrast_ratio(dark_gp.text, dark_bg) >= 4.5);
+    
+            let pink_gp = glass_palette(base.clone(), "pink");
+            assert!(luminance(pink_gp.text) < 0.1);
+    
+            let mint_gp = glass_palette(base.clone(), "mint");
+            assert!(luminance(mint_gp.text) < 0.1);
+    
+            let blue_gp = glass_palette(base.clone(), "blue");
+            assert!(luminance(blue_gp.text) > 0.7);
+    
+            let purple_gp = glass_palette(base.clone(), "purple");
+            assert!(luminance(purple_gp.text) > 0.7);
+    
+            let trans_gp = glass_palette(base.clone(), "transparent");
+            assert_eq!(trans_gp.text, base.text);
+            assert_eq!(trans_gp.text_dim, base.text_dim);
+            assert_eq!(trans_gp.light, base.light);
         }
     }
 }
