@@ -2207,7 +2207,7 @@ install_grub_assets() {
     set_grub_default_var "$grub_default_file" "GRUB_THEME" "/boot/grub/themes/infinity/theme.txt"
     # Same preference as grub.cfg: exact-art mode, then panel-native
     # 1366x768, then 1280x720 (theme geometry tuned for both).
-    set_grub_default_var "$grub_default_file" "GRUB_GFXMODE" "1344x756,1366x768,1280x720,1024x768,auto"
+    set_grub_default_var "$grub_default_file" "GRUB_GFXMODE" "1344x756,1280x720,1024x768,auto"
     set_grub_default_var "$grub_default_file" "GRUB_CMDLINE_LINUX_DEFAULT" "quiet splash loglevel=3 udev.log_priority=3 rd.udev.log_priority=3 vt.global_cursor_default=0 consoleblank=0"
     set_grub_default_var "$grub_default_file" "GRUB_DISABLE_OS_PROBER" "true"
 
