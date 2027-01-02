@@ -34,4 +34,25 @@ for tool in stty dd tail dmesg tr sleep setsid rm; do
     fi
 done
 
+if [ -d "${DESTDIR}/usr/share/infinity/boot" ] || [ -f "${DESTDIR}/usr/bin/infinity-splash" ]; then
+    mkdir -p "${DESTDIR}/usr/share/infinity/boot"
+    if [ -f "/usr/share/infinity/boot/BootScreen.jpeg" ]; then
+        cp -p /usr/share/infinity/boot/BootScreen.jpeg "${DESTDIR}/usr/share/infinity/boot/BootScreen.jpeg"
+    else
+        echo "W: /usr/share/infinity/boot/BootScreen.jpeg not found on host" >&2
+    fi
+
+    for res in 640x480 800x600 1024x768 1280x720 1366x768 1600x900 1920x1080; do
+        if [ -f "/usr/share/infinity/boot/boot-${res}.bgra.gz" ]; then
+            cp -p "/usr/share/infinity/boot/boot-${res}.bgra.gz" "${DESTDIR}/usr/share/infinity/boot/boot-${res}.bgra.gz"
+        else
+            echo "W: /usr/share/infinity/boot/boot-${res}.bgra.gz not found on host" >&2
+        fi
+    done
+fi
+
+if command -v gunzip >/dev/null 2>&1 || [ -x /bin/gunzip ] || [ -x /usr/bin/gunzip ]; then
+    copy_exec gunzip || true
+fi
+
 exit 0
