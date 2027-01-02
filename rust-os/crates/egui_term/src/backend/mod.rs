@@ -33,6 +33,8 @@ pub type SelectionType = AlacrittySelectionType;
 pub enum BackendCommand {
     Write(Vec<u8>),
     Scroll(i32),
+    ScrollPage(i32),
+    ClearScrollback,
     Resize(Size, Size),
     SelectStart(SelectionType, f32, f32),
     SelectUpdate(f32, f32),
@@ -213,6 +215,14 @@ impl TerminalBackend {
             BackendCommand::Scroll(delta) => {
                 self.scroll(&mut term, delta);
             },
+            BackendCommand::ScrollPage(delta) => {
+                let lines = delta * (self.size.num_lines as i32 - 2).max(1);
+                self.scroll(&mut term, lines);
+            },
+            BackendCommand::ClearScrollback => {
+                term.grid_mut().clear_history();
+                term.scroll_display(Scroll::Bottom);
+            },
             BackendCommand::Resize(layout_size, font_size) => {
                 self.resize(&mut term, layout_size, font_size);
             },
@@ -248,15 +258,47 @@ impl TerminalBackend {
 
     pub fn selectable_content(&self) -> String {
         let content = self.last_content();
-        let mut result = String::new();
-        if let Some(range) = content.selectable_range {
-            for indexed in content.grid.display_iter() {
-                if range.contains(indexed.point) {
-                    result.push(indexed.c);
+        match content.selectable_range.as_ref() {
+            Some(range) => grid_to_lines(&content.grid, Some(range)).join("\n"),
+            None => String::new(),
+        }
+    }
+
+    pub fn scrollback_content(&self) -> String {
+        grid_to_lines(&self.last_content().grid, None).join("\n")
+    }
+
+    pub fn search_scrollback(&mut self, query: &str) -> usize {
+        if query.is_empty() {
+            return 0;
+        }
+        let term = self.term.clone();
+        let mut term = term.lock();
+        let history = term.grid().history_size();
+        let lines = grid_to_lines(term.grid(), None);
+        let query_lower = query.to_lowercase();
+
+        let mut count = 0;
+        let mut last_match_idx = None;
+        for (idx, line) in lines.iter().enumerate() {
+            if line.to_lowercase().contains(&query_lower) {
+                count += 1;
+                last_match_idx = Some(idx);
+            }
+        }
+
+        if count > 0 {
+            if let Some(last_idx) = last_match_idx {
+                let match_line = -(history as i32) + last_idx as i32;
+                let desired = (-match_line + 2).clamp(0, history as i32);
+                let delta = desired - (term.grid().display_offset() as i32);
+                if delta != 0 {
+                    term.scroll_display(Scroll::Delta(delta));
                 }
             }
         }
-        result
+
+        count
     }
 
     pub fn sync(&mut self) -> &RenderableContent {
@@ -520,6 +562,39 @@ impl TerminalBackend {
             .find(|rm| rm.contains(&point));
         x
     }
+}
+
+fn grid_to_lines(grid: &Grid<Cell>, range: Option<&SelectionRange>) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    let mut current_line: Option<Line> = None;
+
+    let start_point = Point::new(Line(-(grid.history_size() as i32)), Column(0));
+    for indexed in grid.iter_from(start_point) {
+        if let Some(r) = range {
+            if !r.contains(indexed.point) {
+                continue;
+            }
+        }
+        if indexed.cell.flags.contains(alacritty_terminal::term::cell::Flags::WIDE_CHAR_SPACER) {
+            continue;
+        }
+        if current_line != Some(indexed.point.line) {
+            current_line = Some(indexed.point.line);
+            lines.push(String::new());
+        }
+        if let Some(last_line) = lines.last_mut() {
+            last_line.push(indexed.c);
+        }
+    }
+
+    for line in &mut lines {
+        *line = line.trim_end().to_string();
+    }
+    while lines.last().map_or(false, |l| l.is_empty()) {
+        lines.pop();
+    }
+
+    lines
 }
 
 /// Copied from alacritty/src/display/hint.rs:
