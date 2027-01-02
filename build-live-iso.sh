@@ -291,7 +291,7 @@ install_rootfs_packages() {
     labwc cage seatd udisks2 ntfs-3g exfatprogs \
     gvfs gvfs-backends \
     libglib2.0-bin gsettings-desktop-schemas dconf-service \
-    libgtk-4-1 libadwaita-1-0 polkitd calamares qt6-wayland \
+    libgtk-4-1 libadwaita-1-0 polkitd pkexec calamares qt6-wayland \
     squashfs-tools e2fsprogs locales smartmontools libqt6svg6 \
     qml6-module-qtquick qml6-module-qtquick-window xkb-data \
     console-setup btrfs-progs xdg-utils desktop-file-utils shared-mime-info ffmpeg; do
@@ -305,6 +305,8 @@ install_rootfs_packages() {
   chroot "${ROOTFS}" sh -c 'command -v ffmpeg >/dev/null 2>&1' ||
     die "ffmpeg binary missing from PATH in rootfs"
   log "ffmpeg in PATH: $(chroot "${ROOTFS}" ffmpeg -version 2>/dev/null | head -n1)"
+  [ -x "${ROOTFS}/usr/bin/pkexec" ] ||
+    die "pkexec binary missing from rootfs: usr/bin/pkexec"
   # Filesystem helpers udisks2 shells out to / users format with. Missing
   # one = "wrong fs type ... missing helper program" on real hardware.
   for helper in usr/sbin/mkfs.exfat usr/sbin/exfatlabel usr/sbin/mkfs.vfat \
@@ -1130,6 +1132,15 @@ polkit.addRule(function(action, subject) {
         return polkit.Result.YES;
     }
 });
+
+// live has no password to answer auth_admin; installer deletes this file;
+// helper still PAM-verifies old password once set.
+polkit.addRule(function(action, subject) {
+    if (subject.user == "live" &&
+        action.id.indexOf("org.infinitylinux.account.") == 0) {
+        return polkit.Result.YES;
+    }
+});
 POLKITEOF
   # Permanent (kept by installer): internal/USB disks mount without a
   # password for live/plugdev/sudo. Note lowercase udisks2 action ids;
@@ -1514,6 +1525,11 @@ install_apps() {
   install_binary "${bin}/infinity-powerd" "/usr/bin/infinity-powerd"
   # PolicyKit authentication agent: Infinity auth dialog for polkitd.
   install_binary "${bin}/infinity-polkit-agent" "/usr/bin/infinity-polkit-agent"
+  # Account helper (0755 default, NOT setuid; pkexec elevates).
+  install_binary "${bin}/infinity-account-helper" "/usr/bin/infinity-account-helper"
+  mkdir -p "${ROOTFS}/usr/share/polkit-1/actions"
+  install -Dm0644 "${RUST_DIR}/desktop/org.infinitylinux.account.policy" \
+    "${ROOTFS}/usr/share/polkit-1/actions/org.infinitylinux.account.policy"
   # polkitd 127+ can use a systemd socket for its PAM helper; this session has
   # no systemd, so the helper must be setuid root for the agent to authenticate
   # users. The path differs between polkitd builds; fix every one present.
@@ -1569,12 +1585,6 @@ install_apps() {
     </linearGradient>
   </defs>
   <rect x="14" y="14" width="228" height="228" rx="48" fill="url(#bg-gradient)" stroke="#33415c" stroke-width="3"/>
-  <g clip-path="url(#rounded-clip)">
-    <rect x="14" y="14" width="228" height="44" fill="#232d42"/>
-    <circle cx="48" cy="36" r="9" fill="#ff5f57"/>
-    <circle cx="80" cy="36" r="9" fill="#febc2e"/>
-    <circle cx="112" cy="36" r="9" fill="#28c840"/>
-  </g>
   <polyline points="58,104 112,146 58,188" stroke="#4dff88" stroke-width="24" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
   <rect x="132" y="176" width="66" height="22" rx="11" fill="#4dff88"/>
 </svg>
@@ -2092,10 +2102,13 @@ install_grub_assets() {
     chroot "$ROOTFS" ffmpeg -y -i /tmp/grub_art_work/BootScreen.jpeg -frames:v 1 /tmp/grub_art_work/bootscreen.png >/dev/null 2>&1 \
         || die "Failed JPEG->PNG conversion for BootScreen.jpeg"
 
-    # Generate UI selection highlight slice (64x40 cyan PNG, alpha 0.88: mostly opaque so
-    # baked label under selected row does not ghost through cyan selected text)
+    # Generate UI selection highlight slice (64x40 cyan PNG, alpha 0.30:
+    # translucent so the single baked label shows through it; GRUB's own
+    # selected text is size-2 navy/invisible in theme.txt, so there is no
+    # second text to ghost against. The old alpha 0.88 bar covered the
+    # baked labels and, with size-21 selected text, doubled/garbled them.)
     log "Generating GRUB menu selection slice (select_c.png)..."
-    chroot "$ROOTFS" ffmpeg -y -f lavfi -i "color=c=0x1a4a66@0.88:s=64x40,format=rgba" -frames:v 1 /tmp/grub_art_work/select_c.png >/dev/null 2>&1 \
+    chroot "$ROOTFS" ffmpeg -y -f lavfi -i "color=c=0x1a4a66@0.30:s=64x40,format=rgba" -frames:v 1 /tmp/grub_art_work/select_c.png >/dev/null 2>&1 \
         || die "Failed generating select_c.png slice"
 
     # Optional resolution check via ffprobe if present in rootfs
@@ -2120,6 +2133,15 @@ install_grub_assets() {
         || die "Failed generating item_c.png slice"
     [[ -s "$work_dir/item_c.png" ]] || die "Generated item_c.png is empty or missing"
 
+    # Opaque selected slice for the submenu only: submenu text is real
+    # size-21 GRUB text, so its highlight must hide the baked main label
+    # behind it (the main menu's translucent select_c.png would let it
+    # ghost through). Pixmap is drawn behind the text, never over it.
+    log "Generating GRUB submenu selection slice (select-sub_c.png)..."
+    chroot "$ROOTFS" ffmpeg -y -f lavfi -i "color=c=0x1a4a66@1.0:s=64x40,format=rgba" -frames:v 1 /tmp/grub_art_work/select-sub_c.png >/dev/null 2>&1 \
+        || die "Failed generating select-sub_c.png slice"
+    [[ -s "$work_dir/select-sub_c.png" ]] || die "Generated select-sub_c.png is empty or missing"
+
     # Target directories inside rootfs
     local rootfs_theme="$ROOTFS/boot/grub/themes/infinity"
     local rootfs_backup="$ROOTFS/usr/share/infinity/grub-theme"
@@ -2133,6 +2155,7 @@ install_grub_assets() {
     cp "$work_dir/bootscreen.png" "$rootfs_theme/bootscreen.png"
     cp "$work_dir/select_c.png" "$rootfs_theme/select_c.png"
     cp "$work_dir/item_c.png" "$rootfs_theme/item_c.png"
+    cp "$work_dir/select-sub_c.png" "$rootfs_theme/select-sub_c.png"
 
     cp "$theme_src" "$rootfs_backup/theme.txt"
     cp "$theme_sub_src" "$rootfs_backup/theme-sub.txt"
@@ -2140,6 +2163,7 @@ install_grub_assets() {
     cp "$work_dir/bootscreen.png" "$rootfs_backup/bootscreen.png"
     cp "$work_dir/select_c.png" "$rootfs_backup/select_c.png"
     cp "$work_dir/item_c.png" "$rootfs_backup/item_c.png"
+    cp "$work_dir/select-sub_c.png" "$rootfs_backup/select-sub_c.png"
 
     # Install unicode.pf2
     cp "$font_src" "$ROOTFS/boot/grub/fonts/unicode.pf2"
@@ -2153,8 +2177,9 @@ install_grub_assets() {
     cp "$work_dir/infinity-sans-21.pf2" "$ROOTFS/boot/grub/fonts/infinity-sans-21.pf2"
     cp "$work_dir/infinity-sans-21.pf2" "$rootfs_backup/infinity-sans-21.pf2"
 
-    # Tiny size-2 font: hides unselected GRUB text (no alpha in GRUB colors),
-    # baked exact-art labels show singly; selected uses size-21.
+    # Tiny size-2 font: hides unselected AND selected GRUB text (no alpha
+    # in GRUB colors); baked exact-art labels show singly under the
+    # translucent select slice. Size-21 is for submenu text only.
     log "Generating GRUB tiny theme font (infinity-sans-2.pf2)..."
     chroot "$ROOTFS" grub-mkfont -s 2 -o /tmp/grub_art_work/infinity-sans-2.pf2 /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf \
         || die "Failed generating infinity-sans-2.pf2 font"
@@ -2180,7 +2205,9 @@ install_grub_assets() {
     set_grub_default_var "$grub_default_file" "GRUB_TIMEOUT_STYLE" "menu"
     set_grub_default_var "$grub_default_file" "GRUB_DISTRIBUTOR" "Infinity Linux"
     set_grub_default_var "$grub_default_file" "GRUB_THEME" "/boot/grub/themes/infinity/theme.txt"
-    set_grub_default_var "$grub_default_file" "GRUB_GFXMODE" "1344x756,1280x720,1024x768,auto"
+    # Same preference as grub.cfg: exact-art mode, then panel-native
+    # 1366x768, then 1280x720 (theme geometry tuned for both).
+    set_grub_default_var "$grub_default_file" "GRUB_GFXMODE" "1344x756,1366x768,1280x720,1024x768,auto"
     set_grub_default_var "$grub_default_file" "GRUB_CMDLINE_LINUX_DEFAULT" "quiet splash loglevel=3 udev.log_priority=3 rd.udev.log_priority=3 vt.global_cursor_default=0 consoleblank=0"
     set_grub_default_var "$grub_default_file" "GRUB_DISABLE_OS_PROBER" "true"
 
@@ -2306,7 +2333,7 @@ assert_boot_layout() {
 
     # Verify GRUB theme files exist and are non-empty
     local theme_dir="$ISO_ROOT/boot/grub/themes/infinity"
-    local required_theme_files=("theme.txt" "theme-sub.txt" "background.png" "bootscreen.png" "select_c.png" "item_c.png")
+    local required_theme_files=("theme.txt" "theme-sub.txt" "background.png" "bootscreen.png" "select_c.png" "item_c.png" "select-sub_c.png")
     for tf in "${required_theme_files[@]}"; do
         if [[ ! -s "$theme_dir/$tf" ]]; then
             die "GRUB theme file missing or empty: $theme_dir/$tf"
