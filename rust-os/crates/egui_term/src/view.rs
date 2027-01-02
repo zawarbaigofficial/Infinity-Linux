@@ -391,6 +391,9 @@ fn process_text_event(
     backend: &TerminalBackend,
     bindings_layout: &BindingsLayout,
 ) -> InputAction {
+    if modifiers.ctrl || modifiers.alt || modifiers.command {
+        return InputAction::Ignore;
+    }
     if let Some(key) = Key::from_name(text) {
         if bindings_layout.get_action(
             InputKind::KeyCode(key),
@@ -405,7 +408,9 @@ fn process_text_event(
             InputAction::Ignore
         }
     } else {
-        InputAction::Ignore
+        // Non-ASCII / IME text (Urdu, emoji, accented) has no Key name;
+        // send it to the PTY instead of dropping it.
+        InputAction::BackendCall(BackendCommand::Write(text.as_bytes().to_vec()))
     }
 }
 
