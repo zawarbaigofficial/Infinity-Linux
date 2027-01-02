@@ -370,6 +370,11 @@ const WALLPAPERS: &[(&str, &str, Color32)] = &[
     ("aurora", "Aurora", Color32::from_rgb(0x3A, 0xB8, 0x7A)),
     ("lilac", "Lilac", Color32::from_rgb(0x8B, 0x5C, 0xF6)),
     ("graphite", "Graphite", Color32::from_rgb(0x3A, 0x44, 0x55)),
+    ("infinity-bloom", "Infinity Bloom", Color32::from_rgb(0x1C, 0x2F, 0x44)),
+    ("infinity-glass", "Infinity Glass", Color32::from_rgb(0x49, 0x68, 0x7E)),
+    ("infinity-universe", "Infinity Universe", Color32::from_rgb(0x13, 0x30, 0x49)),
+    ("infinity-radiation", "Infinity Radiation", Color32::from_rgb(0x17, 0x30, 0x4D)),
+    ("infinity-galaxy", "Infinity Galaxy", Color32::from_rgb(0x1C, 0x37, 0x56)),
 ];
 
 const ACCENTS: &[(&str, &str, Color32)] = &[
