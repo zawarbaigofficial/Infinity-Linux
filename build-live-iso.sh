@@ -11,7 +11,7 @@
 #   3. download the Ubuntu mainline kernel (image + modules .deb) and take
 #      the firmware from the build host,
 #   4. pack LiveOS/squashfs.img and a module aware initramfs,
-#   5. write the ISO with Limine and xorriso.
+#   5. write the ISO with GRUB (UEFI + BIOS hybrid) and xorriso.
 #
 # Environment:
 #   ISO_NAME        output file name
@@ -32,7 +32,6 @@ BUILD_DIR="${BUILD_DIR:-${ROOT_DIR}/build}"
 ROOTFS="${BUILD_DIR}/rootfs"
 INITRAMFS_DIR="${BUILD_DIR}/initramfs"
 ISO_ROOT="${BUILD_DIR}/iso_root"
-LIMINE_DIR="${BUILD_DIR}/limine"
 APPS_DIR="${APPS_DIR:-${BUILD_DIR}/apps}"
 DISTRO_SUITE="${DISTRO_SUITE:-resolute}"
 MIRROR="${MIRROR:-https://archive.ubuntu.com/ubuntu}"
@@ -67,7 +66,7 @@ esac
 
 check_deps() {
   local missing=() bins=(mksquashfs xorriso cpio gzip git make gcc tar sha256sum \
-    chroot depmod ldd busybox find ldconfig curl dpkg-deb)
+    chroot depmod ldd busybox find ldconfig curl dpkg-deb mmd mcopy mkfs.vfat)
   if [ "${SKIP_RUST_BUILD:-0}" != "1" ]; then
     bins+=(cargo)
   fi
@@ -893,7 +892,8 @@ configure_rootfs() {
   fi
 
   cp "${RUST_DIR}/kernel/infinity_x64.config" "${ROOTFS}/etc/infinity/kernel_x64.config"
-  cp "${RUST_DIR}/boot/limine.conf" "${ROOTFS}/etc/infinity/limine.conf"
+  mkdir -p "${ROOTFS}/etc/infinity"
+  cp "${RUST_DIR}/boot/grub/grub.cfg" "${ROOTFS}/etc/infinity/grub.cfg"
 
   # The ISO has no distribution udev rule set. Ship the input_id rule so
   # libinput (labwc) can find keyboards, mice and touchpads.
@@ -1578,6 +1578,7 @@ SVGEOF
   install -Dm0755 "${RUST_DIR}/desktop/infinity-session.sh" "${ROOTFS}/usr/bin/infinity-session"
   # Install boot splash script and initramfs-tools hooks to system and share (for installer)
   install -Dm0755 "${RUST_DIR}/boot/infinity-splash.sh" "${ROOTFS}/usr/bin/infinity-splash"
+  install_boot_splash_assets
   install -Dm0755 "${RUST_DIR}/boot/initramfs-tools/hooks/infinity-splash" "${ROOTFS}/etc/initramfs-tools/hooks/infinity-splash"
   install -Dm0755 "${RUST_DIR}/boot/initramfs-tools/hooks/infinity-splash" "${ROOTFS}/usr/share/infinity/initramfs-tools/hooks/infinity-splash"
   install -Dm0755 "${RUST_DIR}/boot/initramfs-tools/scripts/init-top/infinity-splash" "${ROOTFS}/etc/initramfs-tools/scripts/init-top/infinity-splash"
@@ -1848,7 +1849,7 @@ build_initramfs() {
   cp -L "${busybox}" "${INITRAMFS_DIR}/bin/busybox"
   local applet
   for applet in sh mount umount mkdir modprobe insmod sleep switch_root cat ls \
-    dmesg echo lsmod blkid losetup tr head find stty dd tail kill rm setsid; do
+    dmesg echo lsmod blkid losetup tr head find stty dd tail kill rm setsid gunzip; do
     ln -sf /bin/busybox "${INITRAMFS_DIR}/bin/${applet}"
   done
 
@@ -1902,19 +1903,340 @@ build_initramfs() {
   install -Dm0755 "${RUST_DIR}/boot/infinity-splash.sh" "${INITRAMFS_DIR}/bin/infinity-splash"
   [ -x "${INITRAMFS_DIR}/bin/infinity-splash" ] || die "failed to install infinity-splash"
 
+    # Copy pre-rendered boot splash assets into initramfs
+    local init_boot_dir="${INITRAMFS_DIR}/usr/share/infinity/boot"
+    mkdir -p "${init_boot_dir}"
+
+    [[ -f "${ROOTFS}/usr/share/infinity/boot/BootScreen.jpeg" ]] || die "Missing rootfs BootScreen.jpeg"
+    install -Dm0644 "${ROOTFS}/usr/share/infinity/boot/BootScreen.jpeg" "${init_boot_dir}/BootScreen.jpeg"
+    [[ -s "${init_boot_dir}/BootScreen.jpeg" ]] || die "Initramfs BootScreen.jpeg is empty"
+
+    local res resolutions=("640x480" "800x600" "1024x768" "1280x720" "1366x768" "1600x900" "1920x1080")
+    for res in "${resolutions[@]}"; do
+        local gz_name="boot-${res}.bgra.gz"
+        [[ -f "${ROOTFS}/usr/share/infinity/boot/${gz_name}" ]] || die "Missing rootfs asset: ${gz_name}"
+        install -Dm0644 "${ROOTFS}/usr/share/infinity/boot/${gz_name}" "${init_boot_dir}/${gz_name}"
+        [[ -s "${init_boot_dir}/${gz_name}" ]] || die "Initramfs asset is empty: ${gz_name}"
+    done
+
+    # Busybox applet symlink list update: ensure 'gunzip' is included in the space-separated list of applets to symlink.
+
   mkdir -p "${ISO_ROOT}/boot"
   ( cd "${INITRAMFS_DIR}" && find . -print0 | cpio --null -o --format=newc --quiet | gzip -1 ) \
     > "${ISO_ROOT}/boot/initramfs.img"
   log "initramfs ready (${copied} modules)"
 }
 
-fetch_limine() {
-  if [ ! -d "${LIMINE_DIR}" ]; then
-    log "fetching Limine"
-    git clone --depth=1 --branch=v8.x-binary \
-      https://github.com/limine-bootloader/limine.git "${LIMINE_DIR}" >/dev/null 2>&1
-  fi
-  [ -x "${LIMINE_DIR}/limine" ] || make -C "${LIMINE_DIR}" >/dev/null
+# GRUB replaces Limine: theme/art installed into rootfs before squashfs
+# packing (installed system carries it), standalone EFI/BIOS images made
+# with the rootfs GRUB via chroot (host/CI has no grub or ffmpeg).
+
+# Helper to merge key=val into /etc/default/grub file safely
+set_grub_default_var() {
+    local file="$1" key="$2" val="$3"
+    if grep -q "^[[:space:]]*${key}=" "$file" 2>/dev/null; then
+        sed -i "s|^[[:space:]]*${key}=.*|${key}=\"${val}\"|" "$file"
+    else
+        echo "${key}=\"${val}\"" >> "$file"
+    fi
+}
+
+# Installs GRUB assets, converts JPEG background/bootscreen art to PNG inside rootfs,
+# generates select_c.png highlight slice, installs fonts/themes/defaults into rootfs prior to mksquashfs.
+
+install_boot_splash_assets() {
+    log "Installing and pre-rendering boot splash assets..."
+
+    local src_jpeg="${RUST_DIR}/boot/assets/BootScreen.jpeg"
+    local dest_dir="${ROOTFS}/usr/share/infinity/boot"
+    local dest_jpeg="${dest_dir}/BootScreen.jpeg"
+    local chroot_jpeg="/usr/share/infinity/boot/BootScreen.jpeg"
+    local chroot_ffmpeg="/usr/bin/ffmpeg"
+
+    [[ -f "${src_jpeg}" ]] || die "Source boot splash JPEG not found: ${src_jpeg}"
+    [[ -x "${ROOTFS}${chroot_ffmpeg}" ]] || die "Rootfs ffmpeg not found or not executable at: ${ROOTFS}${chroot_ffmpeg}"
+
+    mkdir -p "${dest_dir}"
+    cp -f "${src_jpeg}" "${dest_jpeg}"
+    chmod 0644 "${dest_jpeg}"
+
+    [[ -s "${dest_jpeg}" ]] || die "Installed boot splash JPEG is empty: ${dest_jpeg}"
+
+    local src_size dest_size
+    src_size=$(stat -c%s "${src_jpeg}")
+    dest_size=$(stat -c%s "${dest_jpeg}")
+    [[ "${src_size}" -eq "${dest_size}" ]] || die "Boot splash JPEG size mismatch (source: ${src_size}, installed: ${dest_size})"
+
+    local resolutions=("640x480" "800x600" "1024x768" "1280x720" "1366x768" "1600x900" "1920x1080")
+    local res w h expected_size raw_file gz_file
+
+    for res in "${resolutions[@]}"; do
+        w="${res%x*}"
+        h="${res#*x}"
+        expected_size=$((w * h * 4))
+        raw_file="${dest_dir}/boot-${res}.bgra"
+        gz_file="${raw_file}.gz"
+
+        chroot "${ROOTFS}" "${chroot_ffmpeg}" -v error -y -i "${chroot_jpeg}" \
+            -vf "scale=${w}:${h}:force_original_aspect_ratio=decrease,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2:color=0x040C19" \
+            -frames:v 1 -pix_fmt bgra -f rawvideo "${chroot_jpeg%/*}/boot-${res}.bgra" \
+            || die "Failed to generate raw bgra frame for ${res}"
+
+        [[ -f "${raw_file}" ]] || die "Expected raw frame not generated: ${raw_file}"
+
+        local raw_size
+        raw_size=$(stat -c%s "${raw_file}")
+        [[ "${raw_size}" -eq "${expected_size}" ]] || die "Raw frame size mismatch for ${res} (got ${raw_size}, expected ${expected_size})"
+
+        if command -v gzip >/dev/null 2>&1; then
+            gzip -f -9 "${raw_file}"
+        else
+            chroot "${ROOTFS}" gzip -f -9 "/usr/share/infinity/boot/boot-${res}.bgra"
+        fi
+
+        [[ -f "${gz_file}" ]] || die "Compressed bgra frame not found: ${gz_file}"
+        [[ -s "${gz_file}" ]] || die "Compressed bgra frame is empty: ${gz_file}"
+    done
+
+    log "Boot splash assets successfully installed and pre-rendered."
+}
+
+install_grub_assets() {
+    log "Installing GRUB theme assets and system configuration into rootfs..."
+
+    # Assert repo assets exist
+    local bg_jpg="$RUST_DIR/boot/assets/GrubMenu.jpeg"
+    local boot_jpg="$RUST_DIR/boot/assets/BootScreen.jpeg"
+    local theme_src="$RUST_DIR/boot/grub-theme/theme.txt"
+    local custom_entry_src="$RUST_DIR/boot/grub/09_infinity"
+    local font_src="$ROOTFS/usr/share/grub/unicode.pf2"
+
+    [[ -f "$bg_jpg" ]] || die "Missing GRUB background artwork: $bg_jpg"
+    [[ -f "$boot_jpg" ]] || die "Missing splash artwork: $boot_jpg"
+    [[ -f "$theme_src" ]] || die "Missing GRUB theme source: $theme_src"
+    [[ -f "$custom_entry_src" ]] || die "Missing GRUB script source: $custom_entry_src"
+    [[ -f "$font_src" ]] || die "Missing GRUB font in rootfs: $font_src"
+
+    # Prepare rootfs work directory for chroot conversion
+    local work_dir="$ROOTFS/tmp/grub_art_work"
+    rm -rf "$work_dir"
+    mkdir -p "$work_dir"
+
+    cp "$bg_jpg" "$work_dir/GrubMenu.jpeg"
+    cp "$boot_jpg" "$work_dir/BootScreen.jpeg"
+
+    # Execute ffmpeg inside rootfs chroot (JPEG -> PNG exact conversion, no scaling/recolor)
+    log "Converting background artwork inside chroot (ffmpeg)..."
+    chroot "$ROOTFS" ffmpeg -y -i /tmp/grub_art_work/GrubMenu.jpeg -frames:v 1 /tmp/grub_art_work/background.png >/dev/null 2>&1 \
+        || die "Failed JPEG->PNG conversion for GrubMenu.jpeg"
+
+    log "Converting boot splash artwork inside chroot (ffmpeg)..."
+    chroot "$ROOTFS" ffmpeg -y -i /tmp/grub_art_work/BootScreen.jpeg -frames:v 1 /tmp/grub_art_work/bootscreen.png >/dev/null 2>&1 \
+        || die "Failed JPEG->PNG conversion for BootScreen.jpeg"
+
+    # Generate UI selection highlight slice (64x40 dark translucent cyan PNG)
+    log "Generating GRUB menu selection slice (select_c.png)..."
+    chroot "$ROOTFS" ffmpeg -y -f lavfi -i "color=c=0x14425e@0.85:s=64x40,format=rgba" -frames:v 1 /tmp/grub_art_work/select_c.png >/dev/null 2>&1 \
+        || die "Failed generating select_c.png slice"
+
+    # Optional resolution check via ffprobe if present in rootfs
+    if chroot "$ROOTFS" command -v ffprobe >/dev/null 2>&1; then
+        local bg_dim
+        bg_dim=$(chroot "$ROOTFS" ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=s=x:p=0 /tmp/grub_art_work/background.png 2>/dev/null || true)
+        if [[ -n "$bg_dim" && "$bg_dim" != "1344x756" ]]; then
+            warn "Background artwork dimension is $bg_dim (expected 1344x756)"
+        fi
+    else
+        log "ffprobe not found in rootfs; skipping dimension verification."
+    fi
+
+    # Assert created PNG files are valid non-empty
+    [[ -s "$work_dir/background.png" ]] || die "Generated background.png is empty or missing"
+    [[ -s "$work_dir/bootscreen.png" ]] || die "Generated bootscreen.png is empty or missing"
+    [[ -s "$work_dir/select_c.png" ]]   || die "Generated select_c.png is empty or missing"
+
+    # Target directories inside rootfs
+    local rootfs_theme="$ROOTFS/boot/grub/themes/infinity"
+    local rootfs_backup="$ROOTFS/usr/share/infinity/grub-theme"
+
+    mkdir -p "$rootfs_theme" "$rootfs_backup" "$ROOTFS/boot/grub/fonts" "$ROOTFS/etc/infinity" "$ROOTFS/etc/grub.d"
+
+    # Install theme assets into both primary and backup/installer locations
+    cp "$theme_src" "$rootfs_theme/theme.txt"
+    cp "$work_dir/background.png" "$rootfs_theme/background.png"
+    cp "$work_dir/bootscreen.png" "$rootfs_theme/bootscreen.png"
+    cp "$work_dir/select_c.png" "$rootfs_theme/select_c.png"
+
+    cp "$theme_src" "$rootfs_backup/theme.txt"
+    cp "$work_dir/background.png" "$rootfs_backup/background.png"
+    cp "$work_dir/bootscreen.png" "$rootfs_backup/bootscreen.png"
+    cp "$work_dir/select_c.png" "$rootfs_backup/select_c.png"
+
+    # Install unicode.pf2
+    cp "$font_src" "$ROOTFS/boot/grub/fonts/unicode.pf2"
+
+    # Install custom menu script 09_infinity
+    cp "$custom_entry_src" "$ROOTFS/etc/grub.d/09_infinity"
+    chmod 0755 "$ROOTFS/etc/grub.d/09_infinity"
+
+    # Disable default stock linux entries in rootfs if present
+    for stock_script in 10_linux 20_linux_xen 30_os-prober; do
+        if [[ -f "$ROOTFS/etc/grub.d/$stock_script" ]]; then
+            chmod 0644 "$ROOTFS/etc/grub.d/$stock_script"
+        fi
+    done
+
+    # Configure /etc/default/grub settings
+    local grub_default_file="$ROOTFS/etc/default/grub"
+    touch "$grub_default_file"
+    set_grub_default_var "$grub_default_file" "GRUB_TIMEOUT" "5"
+    set_grub_default_var "$grub_default_file" "GRUB_TIMEOUT_STYLE" "menu"
+    set_grub_default_var "$grub_default_file" "GRUB_DISTRIBUTOR" "Infinity Linux"
+    set_grub_default_var "$grub_default_file" "GRUB_THEME" "/boot/grub/themes/infinity/theme.txt"
+    set_grub_default_var "$grub_default_file" "GRUB_GFXMODE" "auto"
+    set_grub_default_var "$grub_default_file" "GRUB_CMDLINE_LINUX_DEFAULT" "quiet splash loglevel=3 udev.log_priority=3 rd.udev.log_priority=3 vt.global_cursor_default=0 consoleblank=0"
+    set_grub_default_var "$grub_default_file" "GRUB_DISABLE_OS_PROBER" "true"
+
+    # Store master grub.cfg template in /etc/infinity
+    if [[ -f "$RUST_DIR/boot/grub/grub.cfg" ]]; then
+        cp "$RUST_DIR/boot/grub/grub.cfg" "$ROOTFS/etc/infinity/grub.cfg"
+    fi
+
+    # Cleanup temporary work dir
+    rm -rf "$work_dir"
+    log "GRUB assets and system configuration installed successfully."
+}
+
+# Generates standalone EFI (BOOTX64.EFI), BIOS core image (bios.img), and FAT efiboot.img for ISO boot.
+
+make_grub_boot_images() {
+    log "Building standalone GRUB boot images (EFI + BIOS)..."
+
+    local embed_cfg_src="$RUST_DIR/boot/grub/grub-embed.cfg"
+    [[ -f "$embed_cfg_src" ]] || die "Missing embedded GRUB config: $embed_cfg_src"
+
+    local cdboot_img="$ROOTFS/usr/lib/grub/i386-pc/cdboot.img"
+    [[ -f "$cdboot_img" ]] || die "Missing GRUB BIOS cdboot stage: $cdboot_img"
+
+    local work_dir="$ROOTFS/tmp/grub_img_build"
+    rm -rf "$work_dir"
+    mkdir -p "$work_dir"
+
+    cp "$embed_cfg_src" "$work_dir/grub-embed.cfg"
+
+    # Build standalone EFI image (x86_64-efi)
+    log "Running grub-mkstandalone for UEFI..."
+    chroot "$ROOTFS" grub-mkstandalone \
+        -O x86_64-efi \
+        --modules="part_gpt part_msdos iso9660 udf fat exfat search search_label search_fs_file configfile normal gfxmenu gfxterm png jpeg font all_video video_fb efi_gop efi_uga linux echo test true ls reboot halt" \
+        --locales="" \
+        --fonts="" \
+        -o /tmp/grub_img_build/BOOTX64.EFI \
+        "boot/grub/grub.cfg=/tmp/grub_img_build/grub-embed.cfg" >/dev/null 2>&1 \
+        || die "grub-mkstandalone failed for UEFI (x86_64-efi)"
+
+    # Build standalone BIOS core image (i386-pc)
+    log "Running grub-mkstandalone for BIOS..."
+    chroot "$ROOTFS" grub-mkstandalone \
+        -O i386-pc \
+        --modules="part_gpt part_msdos iso9660 udf fat exfat biosdisk search search_label search_fs_file configfile normal gfxmenu gfxterm png jpeg font all_video video_fb vbe vga linux echo test true ls reboot halt" \
+        --locales="" \
+        --fonts="" \
+        -o /tmp/grub_img_build/core.img \
+        "boot/grub/grub.cfg=/tmp/grub_img_build/grub-embed.cfg" >/dev/null 2>&1 \
+        || die "grub-mkstandalone failed for BIOS (i386-pc)"
+
+    # Copy EFI binary into ISO_ROOT
+    mkdir -p "$ISO_ROOT/EFI/BOOT" "$ISO_ROOT/boot/grub"
+    cp "$work_dir/BOOTX64.EFI" "$ISO_ROOT/EFI/BOOT/BOOTX64.EFI"
+
+    # Create BIOS boot image: cdboot.img + core.img
+    cat "$cdboot_img" "$work_dir/core.img" > "$ISO_ROOT/boot/grub/bios.img"
+
+    # Construct FAT-formatted efiboot.img for EFI El Torito alternative boot
+    log "Creating FAT efiboot.img..."
+    local efi_size_bytes
+    efi_size_bytes=$(stat -c%s "$ISO_ROOT/EFI/BOOT/BOOTX64.EFI")
+    # Add 1MB margin for filesystem overhead, minimum size 4MB, round up to MiB
+    local img_size_mb=$(( (efi_size_bytes + 1048576) / 1048576 + 1 ))
+    if [ "$img_size_mb" -lt 4 ]; then
+        img_size_mb=4
+    fi
+
+    local efiboot_path="$ISO_ROOT/EFI/efiboot.img"
+    rm -f "$efiboot_path"
+    dd if=/dev/zero of="$efiboot_path" bs=1M count="$img_size_mb" status=none
+    mkfs.vfat -n "EFI" "$efiboot_path" >/dev/null
+
+    mmd -i "$efiboot_path" ::EFI
+    mmd -i "$efiboot_path" ::EFI/BOOT
+    mcopy -i "$efiboot_path" "$ISO_ROOT/EFI/BOOT/BOOTX64.EFI" ::EFI/BOOT/BOOTX64.EFI
+
+    rm -rf "$work_dir"
+    log "GRUB EFI and BIOS boot images generated successfully."
+}
+
+assert_boot_layout() {
+    log "Asserting boot layout structure and artifact integrity..."
+
+    local grub_cfg="$ISO_ROOT/boot/grub/grub.cfg"
+    if [[ ! -s "$grub_cfg" ]]; then
+        die "grub.cfg is missing or empty at $grub_cfg"
+    fi
+
+    # Fail closed on missing menu entries (exact string checks)
+    if ! grep -Fq 'menuentry "Start Infinity Linux" {' "$grub_cfg"; then
+        die "grub.cfg missing exact main entry: 'Start Infinity Linux'"
+    fi
+
+    local required_titles=(
+        "Start Infinity Linux (Live)"
+        "Persistence With USB"
+        "Troubleshoot and tests"
+        "Advanced options for Infinity Linux"
+    )
+    for title in "${required_titles[@]}"; do
+        if ! grep -Fq "$title" "$grub_cfg"; then
+            die "grub.cfg missing required menuentry title: '$title'"
+        fi
+    done
+
+    # Verify GRUB theme files exist and are non-empty
+    local theme_dir="$ISO_ROOT/boot/grub/themes/infinity"
+    local required_theme_files=("theme.txt" "background.png" "bootscreen.png" "select_c.png")
+    for tf in "${required_theme_files[@]}"; do
+        if [[ ! -s "$theme_dir/$tf" ]]; then
+            die "GRUB theme file missing or empty: $theme_dir/$tf"
+        fi
+    done
+
+    # Verify boot environment files under ISO root
+    if [[ ! -s "$ISO_ROOT/boot/grub/fonts/unicode.pf2" ]]; then
+        die "GRUB font missing or empty: $ISO_ROOT/boot/grub/fonts/unicode.pf2"
+    fi
+    if [[ ! -s "$ISO_ROOT/EFI/BOOT/BOOTX64.EFI" ]]; then
+        die "EFI bootloader missing or empty: $ISO_ROOT/EFI/BOOT/BOOTX64.EFI"
+    fi
+    if [[ ! -s "$ISO_ROOT/boot/grub/bios.img" ]]; then
+        die "BIOS boot image missing or empty: $ISO_ROOT/boot/grub/bios.img"
+    fi
+    if [[ ! -s "$ISO_ROOT/EFI/efiboot.img" ]]; then
+        die "EFI fat image missing or empty: $ISO_ROOT/EFI/efiboot.img"
+    fi
+
+    # Verify rootfs hybrid boot image
+    if [[ ! -f "$ROOTFS/usr/lib/grub/i386-pc/boot_hybrid.img" ]]; then
+        die "boot_hybrid.img missing at $ROOTFS/usr/lib/grub/i386-pc/boot_hybrid.img"
+    fi
+
+    # Fail closed if any Limine artifacts are found
+    local limine_artifacts
+    limine_artifacts=$(find "$ISO_ROOT" -iname '*limine*' 2>/dev/null)
+    if [[ -n "$limine_artifacts" ]]; then
+        die "Forbidden Limine artifacts detected in ISO root:\n$limine_artifacts"
+    fi
+
+    log "Boot layout assertion passed successfully."
 }
 
 # GUI installer config; launcher is a separate slice.
@@ -2008,7 +2330,7 @@ build_iso() {
   assert_no_rootfs_mounts
   write_package_manifest
   rm -rf "${ISO_ROOT}"
-  mkdir -p "${ISO_ROOT}/boot/limine" "${ISO_ROOT}/EFI/BOOT" "${ISO_ROOT}/LiveOS"
+  mkdir -p "${ISO_ROOT}/boot/grub/themes/infinity" "${ISO_ROOT}/boot/grub/fonts" "${ISO_ROOT}/EFI/BOOT" "${ISO_ROOT}/LiveOS"
   mkdir -p "${ISO_ROOT}/etc/infinity"
   cp "${ROOTFS}/etc/infinity/package-manifest.txt" "${ISO_ROOT}/etc/infinity/package-manifest.txt"
 
@@ -2030,31 +2352,44 @@ build_iso() {
     fi
   done
 
+  # GRUB theme/art/defaults into rootfs BEFORE packing, so the installed
+  # system carries the same menu theme and entry names as the live ISO.
+  install_grub_assets
+
   log "packing the squashfs root image"
   mksquashfs "${ROOTFS}" "${ISO_ROOT}/LiveOS/squashfs.img" \
     -comp zstd -Xcompression-level 7 -processors "$(nproc)" -noappend -quiet
 
-  fetch_limine
-  # Limine 8.x reads limine.conf (new format). limine.cfg would be parsed as the
-  # old format and fail with "config file contains no valid entries".
-  cp "${RUST_DIR}/boot/limine.conf" "${ISO_ROOT}/boot/limine/limine.conf"
-  cp "${RUST_DIR}/boot/limine.conf" "${ISO_ROOT}/EFI/BOOT/limine.conf"
-  [ -f "${RUST_DIR}/crates/infinity-desktop/assets/wallpapers/bloom.png" ] ||
-    die "boot wallpaper asset missing (wallpapers/bloom.png)"
-  install -Dm0644 "${RUST_DIR}/crates/infinity-desktop/assets/wallpapers/bloom.png" \
-    "${ISO_ROOT}/boot/infinity-boot.png"
-  cp "${LIMINE_DIR}/limine-bios.sys" "${ISO_ROOT}/boot/limine/"
-  cp "${LIMINE_DIR}/limine-bios-cd.bin" "${ISO_ROOT}/boot/limine/"
-  cp "${LIMINE_DIR}/limine-uefi-cd.bin" "${ISO_ROOT}/boot/limine/"
-  cp "${LIMINE_DIR}/BOOTX64.EFI" "${ISO_ROOT}/EFI/BOOT/"
+  # Live GRUB config + theme (background.png is Baig's exact GrubMenu art,
+  # bootscreen.png his exact BootScreen art; JPEG->PNG conversion only, in
+  # install_grub_assets). Embedded standalone config searches the INFINITY
+  # volume label and chainloads this grub.cfg.
+  cp "${RUST_DIR}/boot/grub/grub.cfg" "${ISO_ROOT}/boot/grub/grub.cfg"
+  cp -a "${ROOTFS}/boot/grub/themes/infinity/." "${ISO_ROOT}/boot/grub/themes/infinity/"
+  cp "${ROOTFS}/boot/grub/fonts/unicode.pf2" "${ISO_ROOT}/boot/grub/fonts/unicode.pf2"
+  make_grub_boot_images
+  assert_boot_layout
 
   log "writing the ISO"
-  xorriso -as mkisofs -b boot/limine/limine-bios-cd.bin \
-    -no-emul-boot -boot-load-size 4 -boot-info-table \
-    --efi-boot boot/limine/limine-uefi-cd.bin \
-    -efi-boot-part --efi-boot-image --protective-msdos-label \
-    "${ISO_ROOT}" -o "${ROOT_DIR}/${ISO_NAME}" 2>/dev/null
-  "${LIMINE_DIR}/limine" bios-install "${ROOT_DIR}/${ISO_NAME}" >/dev/null
+  xorriso -as mkisofs \
+    -iso-level 3 \
+    -full-iso9660-filenames \
+    -volid "INFINITY" \
+    --grub2-boot-info \
+    --grub2-mbr "${ROOTFS}/usr/lib/grub/i386-pc/boot_hybrid.img" \
+    -eltorito-boot boot/grub/bios.img \
+    -no-emul-boot \
+    -boot-load-size 4 \
+    -boot-info-table \
+    --eltorito-catalog boot/grub/boot.cat \
+    --eltorito-alt-boot \
+    -e EFI/efiboot.img \
+    -no-emul-boot \
+    -isohybrid-gpt-basdat \
+    -append_partition 2 0xef "${ISO_ROOT}/EFI/efiboot.img" \
+    -appended_part_as_gpt \
+    "${ISO_ROOT}" \
+    -o "${ROOT_DIR}/${ISO_NAME}"
 
   log "done: ${ISO_NAME} ($(du -h "${ROOT_DIR}/${ISO_NAME}" | cut -f1))"
 }
