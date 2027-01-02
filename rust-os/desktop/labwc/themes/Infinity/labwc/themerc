@@ -1,7 +1,7 @@
 # Infinity OS theme for labwc.
 # Matches the native Infinity Desktop surfaces: dark navy titlebars, soft blue
 # borders, cyan focus accents and rounded corners (set in rc.xml).
-border.width: 1
+border.width: 2
 window.titlebar.padding.width: 0
 window.titlebar.padding.height: 0
 
@@ -9,6 +9,10 @@ window.titlebar.padding.height: 0
 window.active.border.color: #3B82F6
 window.inactive.border.color: #242A3A
 window.active.indicator.toggled-keybind.color: #63E2FF
+window.active.shadow.size: 48
+window.inactive.shadow.size: 32
+window.active.shadow.color: #0B1226AA
+window.inactive.shadow.color: #00000066
 
 # Titlebars
 window.*.title.bg: Solid
@@ -41,9 +45,9 @@ menu.title.bg.color: #181B24
 menu.title.text.color: #E6ECF5
 
 # Window switcher / OSD
-osd.bg.color: #181B24
+osd.bg.color: #141926E6
 osd.border.color: #3B82F6
-osd.border.width: 1
+osd.border.width: 2
 osd.label.text.color: #E6ECF5
 osd.window-switcher.style-classic.width: 520
 osd.window-switcher.style-classic.item.active.bg.color: #2A3044
@@ -51,6 +55,8 @@ osd.window-switcher.style-classic.item.active.border.color: #63E2FF
 osd.workspace-switcher.boxes.width: 18
 osd.workspace-switcher.boxes.height: 18
 osd.workspace-switcher.boxes.border.width: 2
+osd.workspace-switcher.boxes.bg.color: #2A3044
+osd.workspace-switcher.boxes.active.bg.color: #63E2FF
 
 # Snap preview overlay
 snapping.overlay.region.border.width: 2
