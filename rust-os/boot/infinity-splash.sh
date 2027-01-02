@@ -1044,12 +1044,93 @@ cmd_run() {
         log_msg "FALLBACK: $FALLBACK_REASON"
     fi
 
-    # Validate FB device
+    # Validate FB device. Rootfs phase: bochs-drm re-registers fb0 after the
+    # initramfs simpledrm phase and devtmpfs node creation is async, so the
+    # node can be missing/not-yet-writable on first check (geometry via sysfs
+    # already OK). Wait, then mknod from sysfs major:minor if still missing.
     if [ $FALLBACK_MODE -eq 0 ]; then
         if [ "$ALLOW_FB_FILE" = "1" ]; then
             [ -e "$FB_DEV" ] || { FALLBACK_MODE=1; FALLBACK_REASON="FB device not found"; }
         else
-            [ -c "$FB_DEV" -a -w "$FB_DEV" ] || { FALLBACK_MODE=1; FALLBACK_REASON="FB device not writable char device"; }
+            # Wait for devtmpfs to create the char device and make it writable
+            _fb_retry=0
+            while [ $_fb_retry -lt 20 ]; do
+                if [ -c "$FB_DEV" ] && [ -w "$FB_DEV" ]; then
+                    break
+                fi
+                _fb_retry=$((_fb_retry + 1))
+                sleep 0.1
+            done
+
+            if [ -c "$FB_DEV" ] && [ -w "$FB_DEV" ]; then
+                # Device ready
+                :
+            else
+                # Try to create/fix device node if it matches /dev/fb* and we have sysfs major:minor
+                case "$FB_DEV" in
+                    /dev/fb*)
+                        _fb_dev_info=""
+                        if [ -n "$FB_SYSFS" ] && [ -r "$FB_SYSFS/dev" ]; then
+                            _fb_dev_info=$(read_sysfs "$FB_SYSFS/dev")
+                        fi
+                        if [ -z "$_fb_dev_info" ] && [ -n "$SYSFS_ROOT" ]; then
+                            _fb_name=${FB_DEV##*/}
+                            if [ -r "$SYSFS_ROOT/$_fb_name/dev" ]; then
+                                _fb_dev_info=$(read_sysfs "$SYSFS_ROOT/$_fb_name/dev")
+                            fi
+                        fi
+
+                        if [ -n "$_fb_dev_info" ]; then
+                            _fb_major=${_fb_dev_info%:*}
+                            _fb_minor=${_fb_dev_info#*:}
+                            if is_uint "$_fb_major" && is_uint "$_fb_minor" && command -v mknod >/dev/null 2>&1; then
+                                # Remove non-char device node if present
+                                if [ -e "$FB_DEV" ] && [ ! -c "$FB_DEV" ]; then
+                                    log_msg "Removing non-char device at $FB_DEV"
+                                    rm -f "$FB_DEV" 2>/dev/null || true
+                                fi
+                                log_msg "Creating FB device $FB_DEV with mknod c $_fb_major $_fb_minor"
+                                mknod "$FB_DEV" c "$_fb_major" "$_fb_minor" 2>/dev/null || true
+                                if command -v chmod >/dev/null 2>&1; then
+                                    chmod 0660 "$FB_DEV" 2>/dev/null || true
+                                fi
+                            else
+                                log_msg "Invalid major/minor from sysfs: $_fb_dev_info"
+                            fi
+                        else
+                            log_msg "Could not read major:minor from sysfs for $FB_DEV"
+                        fi
+                        ;;
+                esac
+
+                # Re-check after potential mknod/chmod
+                if [ -c "$FB_DEV" ] && [ -w "$FB_DEV" ]; then
+                    # Device ready now
+                    :
+                else
+                    # If char device exists but not writable, try chmod once
+                    if [ -c "$FB_DEV" ] && [ ! -w "$FB_DEV" ] && command -v chmod >/dev/null 2>&1; then
+                        log_msg "Attempting chmod 0660 on $FB_DEV"
+                        chmod 0660 "$FB_DEV" 2>/dev/null || true
+                        if [ -w "$FB_DEV" ]; then
+                            # Fixed by chmod
+                            :
+                        else
+                            FALLBACK_MODE=1
+                            _fb_exists="no"; [ -e "$FB_DEV" ] && _fb_exists="yes"
+                            _fb_is_char="no"; [ -c "$FB_DEV" ] && _fb_is_char="yes"
+                            _fb_writable="no"; [ -w "$FB_DEV" ] && _fb_writable="yes"
+                            FALLBACK_REASON="FB device not writable char device: path=$FB_DEV exists=$_fb_exists char=$_fb_is_char writable=$_fb_writable"
+                        fi
+                    else
+                        FALLBACK_MODE=1
+                        _fb_exists="no"; [ -e "$FB_DEV" ] && _fb_exists="yes"
+                        _fb_is_char="no"; [ -c "$FB_DEV" ] && _fb_is_char="yes"
+                        _fb_writable="no"; [ -w "$FB_DEV" ] && _fb_writable="yes"
+                        FALLBACK_REASON="FB device not writable char device: path=$FB_DEV exists=$_fb_exists char=$_fb_is_char writable=$_fb_writable"
+                    fi
+                fi
+            fi
         fi
     fi
 
