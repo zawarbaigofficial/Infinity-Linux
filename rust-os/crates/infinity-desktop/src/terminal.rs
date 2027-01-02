@@ -24,6 +24,7 @@ use egui_term::{
 use crate::theme;
 
 const HEADER_H: f32 = 38.0;
+const SETTINGS_PANEL_W: f32 = 300.0;
 const TOOLBAR_H: f32 = 44.0;
 
 const DEFAULT_FONT_SIZE: f32 = 14.0;
@@ -72,6 +73,102 @@ fn parse_hex_color(text: &str) -> Option<Color32> {
     let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
     let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
     Some(Color32::from_rgb(r, g, b))
+}
+
+/// Clean an OSC window title into a short tab label, or None to keep the current one.
+fn sanitize_tab_title(raw: &str) -> Option<String> {
+    let mut cleaned = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                while let Some(&n) = chars.peek() {
+                    chars.next();
+                    if ('@'..='~').contains(&n) {
+                        break;
+                    }
+                }
+            } else if chars.peek() == Some(&']') {
+                chars.next();
+                while let Some(n) = chars.next() {
+                    if n == '\x07' {
+                        break;
+                    }
+                    if n == '\x1b' && chars.peek() == Some(&'\\') {
+                        chars.next();
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        if c.is_control() {
+            cleaned.push(' ');
+        } else {
+            cleaned.push(c);
+        }
+    }
+
+    let collapsed: String = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    let trimmed = collapsed.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let candidate = if let Some(at_pos) = trimmed.find('@') {
+        if let Some(rel_colon) = trimmed[at_pos..].find(':') {
+            trimmed[at_pos + rel_colon + 1..].trim()
+        } else {
+            trimmed
+        }
+    } else {
+        trimmed
+    };
+
+    let candidate = if candidate == "/" {
+        "Terminal"
+    } else if candidate == "~" {
+        "~"
+    } else if candidate.starts_with("~/") || candidate.starts_with('/') {
+        let stripped_trailing = candidate.trim_end_matches('/');
+        if stripped_trailing.is_empty() {
+            "Terminal"
+        } else if candidate.starts_with("~/") && !stripped_trailing[2..].contains('/') {
+            let sub = stripped_trailing[2..].trim();
+            if sub.is_empty() { "~" } else { sub }
+        } else {
+            stripped_trailing
+                .rsplit('/')
+                .next()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Terminal")
+        }
+    } else {
+        candidate
+    };
+
+    let stripped = candidate
+        .trim_start_matches(|c: char| !c.is_alphanumeric() && c != '~')
+        .trim();
+    let final_str = if stripped.starts_with('~') {
+        stripped
+    } else {
+        stripped.trim_start_matches(|c: char| !c.is_alphanumeric()).trim()
+    };
+
+    let alnum_count = final_str.chars().filter(|c| c.is_alphanumeric()).count();
+    if alnum_count < 2 {
+        return None;
+    }
+
+    let capped: String = final_str.chars().take(28).collect();
+    if capped.is_empty() {
+        None
+    } else {
+        Some(capped)
+    }
 }
 
 /// Whether the terminal should use a light theme
@@ -285,9 +382,8 @@ impl InfinityTerminal {
                 PtyEvent::Exit => self.remove_tab_by_id(id),
                 PtyEvent::Title(title) => {
                     if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
-                        let trimmed = title.trim();
-                        if !trimmed.is_empty() {
-                            tab.title = trimmed.chars().take(28).collect();
+                        if let Some(clean) = sanitize_tab_title(&title) {
+                            tab.title = clean;
                         }
                     }
                 }
@@ -486,6 +582,7 @@ impl InfinityTerminal {
         let self_bg = effective_bg;
         let active = self.active;
         let maximized = self.maximized;
+        let theme_light = self.theme_light;
         let settings_open = self.settings_open;
         let search_open = self.search_open;
         let mut search_query = self.search_query.clone();
@@ -536,14 +633,23 @@ impl InfinityTerminal {
                             maximize_clicked = true;
                         }
 
-                        // App icon in the header.
-                        let icon_rect = Rect::from_min_size(
-                            Pos2::new(header_rect.left() + 11.0, header_rect.top() + 7.0),
-                            Vec2::splat(24.0),
-                        );
-                        egui::Image::from_bytes("bytes://infinity-terminal.png", include_bytes!(concat!(env!("OUT_DIR"), "/infinity-terminal.png")))
-                            .rounding(6.0)
-                            .paint_at(ui, icon_rect);
+                        let tabs_left = if native {
+                            header_rect.left() + 12.0
+                        } else {
+                            let icon_size = 20.0;
+                            let icon_y = header_rect.top() + (HEADER_H - icon_size) * 0.5;
+                            let icon_rect = Rect::from_min_size(
+                                Pos2::new(header_rect.left() + 10.0, icon_y),
+                                Vec2::splat(icon_size),
+                            );
+                            crate::apps::paint_icon(
+                                ui,
+                                icon_rect.intersect(header_rect),
+                                None,
+                                crate::icons::IconKind::Terminal,
+                            );
+                            header_rect.left() + 40.0
+                        };
 
                         // In native mode labwc draws the titlebar buttons.
                         let tabs_right = if native {
@@ -648,7 +754,6 @@ impl InfinityTerminal {
                         };
 
                         // Pill tabs.
-                        let tabs_left = header_rect.left() + 44.0;
                         let plus_size = 28.0;
                         let available = (tabs_right - tabs_left - plus_size - 6.0).max(0.0);
                         let tab_count = tabs.len().max(1) as f32;
@@ -684,39 +789,31 @@ impl InfinityTerminal {
                                     Stroke::new(1.0, theme::BORDER_STRONG),
                                 );
                             }
-                            let accent = if selected {
-                                theme::ACCENT_CYAN
-                            } else {
-                                theme::TEXT_DIM
-                            };
-                            header_painter.rect_filled(
-                                Rect::from_min_size(
-                                    Pos2::new(tab_rect.left() + 10.0, tab_rect.top() + 8.0),
-                                    Vec2::new(3.0, 12.0),
-                                ),
-                                Rounding::same(1.5),
-                                Color32::from_rgba_unmultiplied(
-                                    accent.r(),
-                                    accent.g(),
-                                    accent.b(),
-                                    if selected { 255 } else { 90 },
-                                ),
-                            );
-                            // Colored status dot: green for the active tab,
-                            // dim cyan for the others (vector, no glyph).
                             header_painter.circle_filled(
-                                Pos2::new(tab_rect.left() + 18.5, tab_rect.center().y),
+                                Pos2::new(tab_rect.left() + 13.0, tab_rect.center().y),
                                 2.6,
                                 if selected {
-                                    theme::ACCENT_CYAN
-                                } else {
                                     Color32::from_rgb(0x4A, 0xDE, 0x80)
+                                } else {
+                                    theme::TEXT_DIM
                                 },
                             );
-                            let max_chars = (((tab_w - 44.0) / 7.2).floor() as usize).max(3);
-                            let label: String = tab.title.chars().take(max_chars).collect();
-                            header_painter.text(
-                                Pos2::new(tab_rect.left() + 25.0, tab_rect.center().y),
+                            let max_chars = (((tab_w - 52.0) / 6.8).floor() as usize).max(1);
+                            let total_chars = tab.title.chars().count();
+                            let label: String = if total_chars > max_chars {
+                                let mut s: String = tab.title.chars().take(max_chars).collect();
+                                s.push('…');
+                                s
+                            } else {
+                                tab.title.clone()
+                            };
+                            let label_clip = Rect::from_min_max(
+                                Pos2::new(tab_rect.left(), tab_rect.top()),
+                                Pos2::new((tab_rect.right() - 24.0).max(tab_rect.left()), tab_rect.bottom()),
+                            );
+                            let label_painter = header_painter.with_clip_rect(label_clip);
+                            label_painter.text(
+                                Pos2::new(tab_rect.left() + 22.0, tab_rect.center().y),
                                 Align2::LEFT_CENTER,
                                 label,
                                 FontId::proportional(12.5),
@@ -1033,7 +1130,7 @@ impl InfinityTerminal {
                             // Inset text so long lines wrap before the
                             // Settings popover instead of running under it;
                             // egui_term resizes the PTY from this size.
-                            inner_rect.max.x = (viewport_rect.right() - 302.0 - 12.0)
+                            inner_rect.max.x = (viewport_rect.right() - (SETTINGS_PANEL_W + 14.0) - 12.0)
                                 .max(inner_rect.min.x + 160.0)
                                 .min(inner_rect.max.x);
                         }
@@ -1132,59 +1229,112 @@ impl InfinityTerminal {
                         // Settings popover inside the terminal window.
                         if settings_open {
                             let panel = Rect::from_min_size(
-                                Pos2::new(viewport_rect.right() - 302.0, viewport_rect.top() + 12.0),
-                                Vec2::new(288.0, 256.0),
+                                Pos2::new(
+                                    viewport_rect.right() - (SETTINGS_PANEL_W + 14.0),
+                                    viewport_rect.top() + 12.0,
+                                ),
+                                Vec2::new(SETTINGS_PANEL_W, 292.0),
                             );
-                            bp.add(egui::epaint::Shadow {
-                                offset: Vec2::new(0.0, 6.0),
-                                blur: 18.0,
-                                spread: 0.0,
-                                color: Color32::from_black_alpha(120),
-                            }
-                            .as_shape(panel, Rounding::same(10.0)));
-                            bp.rect_filled(panel, Rounding::same(10.0), theme::ELEVATED);
-                            bp.rect_stroke(
-                                panel,
-                                Rounding::same(10.0),
-                                Stroke::new(1.0, theme::BORDER_STRONG),
+                            let panel_rounding = Rounding::same(16.0);
+                            let panel_fill = if theme_light {
+                                Color32::from_rgba_unmultiplied(0xF4, 0xF6, 0xFB, 242)
+                            } else {
+                                Color32::from_rgba_unmultiplied(0x24, 0x2A, 0x3A, 242)
+                            };
+                            let panel_border = if theme_light {
+                                Color32::from_black_alpha(30)
+                            } else {
+                                Color32::from_white_alpha(40)
+                            };
+                            let text_primary = if theme_light {
+                                Color32::from_rgb(0x18, 0x1E, 0x2C)
+                            } else {
+                                theme::TEXT
+                            };
+                            let text_secondary = if theme_light {
+                                Color32::from_rgb(0x47, 0x52, 0x68)
+                            } else {
+                                theme::TEXT_DIM
+                            };
+
+                            bp.add(
+                                egui::epaint::Shadow {
+                                    offset: Vec2::new(0.0, 6.0),
+                                    blur: 18.0,
+                                    spread: 0.0,
+                                    color: Color32::from_black_alpha(120),
+                                }
+                                .as_shape(panel, panel_rounding),
                             );
+                            bp.rect_filled(panel, panel_rounding, panel_fill);
+                            bp.rect_stroke(panel, panel_rounding, Stroke::new(1.0, panel_border));
+                            bp.hline(
+                                (panel.left() + 16.0)..=(panel.right() - 16.0),
+                                panel.top() + 1.0,
+                                Stroke::new(1.0, Color32::from_white_alpha(36)),
+                            );
+
                             let mut popup = ui.new_child(
                                 egui::UiBuilder::new()
-                                    .max_rect(panel.shrink(12.0))
+                                    .max_rect(panel.shrink(16.0))
                                     .layout(egui::Layout::top_down(egui::Align::LEFT)),
                             );
+                            popup.visuals_mut().widgets.noninteractive.fg_stroke.color = text_secondary;
+                            popup.visuals_mut().widgets.inactive.fg_stroke.color = text_primary;
+                            popup.visuals_mut().widgets.hovered.fg_stroke.color = text_primary;
+                            popup.visuals_mut().widgets.active.fg_stroke.color = text_primary;
+
                             popup.label(
                                 egui::RichText::new("Infinity Terminal")
                                     .size(13.5)
-                                    .color(theme::TEXT),
+                                    .color(text_primary),
                             );
                             popup.label(
                                 egui::RichText::new("Saved in ~/.config/infinity-desktop/settings.conf")
                                     .size(10.5)
-                                    .color(theme::TEXT_DIM),
+                                    .color(text_secondary),
                             );
+                            popup.add_space(6.0);
                             let slider = popup.add(
                                 egui::Slider::new(&mut new_prefs.font_size, 9.0..=32.0)
                                     .step_by(1.0)
-                                    .text("Font size"),
+                                    .text(egui::RichText::new("Font size").color(text_primary)),
                             );
                             if slider.changed() || slider.drag_stopped() {
                                 save_prefs = true;
                             }
+                            popup.add_space(6.0);
                             popup.label(
-                                egui::RichText::new("Text colour").size(11.5).color(theme::TEXT_DIM),
+                                egui::RichText::new("Text colour")
+                                    .size(11.5)
+                                    .color(text_secondary),
                             );
                             popup.horizontal_wrapped(|ui| {
                                 for (name, hex) in TEXT_COLORS {
                                     let selected = new_prefs.fg.eq_ignore_ascii_case(hex);
-                                    let swatch = parse_hex_color(hex).unwrap_or(theme::TEXT);
+                                    let swatch = parse_hex_color(hex).unwrap_or(text_primary);
+                                    let swatch_fill = if theme_light {
+                                        if selected {
+                                            Color32::from_rgb(0xDC, 0xE3, 0xF0)
+                                        } else {
+                                            Color32::from_rgb(0xEA, 0xEE, 0xF5)
+                                        }
+                                    } else if selected {
+                                        theme::ACTIVE
+                                    } else {
+                                        theme::SURFACE
+                                    };
                                     let button = ui.add(
-                                        egui::Button::new(egui::RichText::new(name).size(11.5))
-                                            .fill(if selected { theme::ACTIVE } else { theme::SURFACE })
-                                            .stroke(Stroke::new(
-                                                if selected { 2.0 } else { 1.0 },
-                                                if selected { swatch } else { theme::BORDER },
-                                            )),
+                                        egui::Button::new(
+                                            egui::RichText::new(name).size(11.5).color(text_primary),
+                                        )
+                                        .rounding(10.0)
+                                        .min_size(Vec2::new(0.0, 26.0))
+                                        .fill(swatch_fill)
+                                        .stroke(Stroke::new(
+                                            if selected { 2.0 } else { 1.0 },
+                                            if selected { swatch } else { panel_border },
+                                        )),
                                     );
                                     if button.clicked() && !selected {
                                         new_prefs.fg = hex.to_string();
@@ -1192,8 +1342,11 @@ impl InfinityTerminal {
                                     }
                                 }
                             });
+                            popup.add_space(6.0);
                             popup.label(
-                                egui::RichText::new("Background colour").size(11.5).color(theme::TEXT_DIM),
+                                egui::RichText::new("Background colour")
+                                    .size(11.5)
+                                    .color(text_secondary),
                             );
                             popup.horizontal_wrapped(|ui| {
                                 for (name, hex) in BG_COLORS {
@@ -1201,12 +1354,16 @@ impl InfinityTerminal {
                                     let swatch = parse_hex_color(hex).unwrap_or(theme::CANVAS);
                                     let button = ui.add(
                                         egui::Button::new(
-                                            egui::RichText::new(name).size(11.5).color(theme::TEXT),
+                                            egui::RichText::new(name)
+                                                .size(11.5)
+                                                .color(Color32::from_rgb(0xEE, 0xF2, 0xF8)),
                                         )
+                                        .rounding(10.0)
+                                        .min_size(Vec2::new(0.0, 26.0))
                                         .fill(swatch)
                                         .stroke(Stroke::new(
                                             if selected { 2.0 } else { 1.0 },
-                                            if selected { theme::ACCENT_CYAN } else { theme::BORDER },
+                                            if selected { theme::ACCENT_CYAN } else { panel_border },
                                         )),
                                     );
                                     if button.clicked() && !selected {
@@ -1215,19 +1372,29 @@ impl InfinityTerminal {
                                     }
                                 }
                             });
+                            popup.add_space(8.0);
                             if popup
-                                .add(egui::Button::new(egui::RichText::new("Reset to default").size(11.5)))
+                                .add(
+                                    egui::Button::new(
+                                        egui::RichText::new("Reset to default")
+                                            .size(11.5)
+                                            .color(text_primary),
+                                    )
+                                    .rounding(10.0)
+                                    .min_size(Vec2::new(0.0, 26.0)),
+                                )
                                 .clicked()
                             {
                                 new_prefs = TerminalPrefs::default();
                                 save_prefs = true;
                             }
+                            popup.add_space(6.0);
                             popup.label(
                                 egui::RichText::new(
                                     "New tab: Ctrl+Shift+T  |  Close: Ctrl+Shift+W\nCopy: Ctrl+Shift+C  |  Paste: Ctrl+Shift+V\nSearch: Ctrl+Shift+F  |  Clear scrollback: Ctrl+Shift+K\nScroll: Shift+PageUp / Shift+PageDown",
                                 )
                                 .size(10.5)
-                                .color(theme::TEXT_DIM),
+                                .color(text_secondary),
                             );
                         }
                     });
@@ -1485,4 +1652,46 @@ fn terminal_theme(fg: &str, bg: &str) -> TerminalTheme {
         dim_white: String::from("#6FAF84"),
     };
     TerminalTheme::new(Box::new(palette))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_user_host_project_dir() {
+        assert_eq!(
+            sanitize_tab_title("user@host: ~/projects"),
+            Some(String::from("projects"))
+        );
+    }
+
+    #[test]
+    fn sanitize_user_host_root_dir() {
+        assert_eq!(
+            sanitize_tab_title("user@host: /"),
+            Some(String::from("Terminal"))
+        );
+    }
+
+    #[test]
+    fn sanitize_strips_control_chars() {
+        assert_eq!(
+            sanitize_tab_title("\x1b[31m\x07hello\x00  \n\tworld\x1b[0m"),
+            Some(String::from("hello world"))
+        );
+    }
+
+    #[test]
+    fn sanitize_symbols_only_returns_none() {
+        assert_eq!(sanitize_tab_title("•• /"), None);
+    }
+
+    #[test]
+    fn sanitize_preserves_command_title() {
+        assert_eq!(
+            sanitize_tab_title("vim main.rs"),
+            Some(String::from("vim main.rs"))
+        );
+    }
 }
