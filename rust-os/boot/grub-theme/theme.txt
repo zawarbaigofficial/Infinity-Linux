@@ -1,0 +1,40 @@
+# Infinity Linux GRUB Theme
+# Art Resolution: 1344x756 (16:9 aspect ratio)
+#
+# Alignment & Geometric Math:
+# Baked Menu Box: left 25%, top 38.3%, width 50%, height 39.4%
+# Baked First Highlight Bar: left 26.4%, top 40.5%, width 47.2%, height 4.9% (37px height)
+# Baked Text Target X: 27.4%
+#   Offset from boot_menu left (26.4%): 27.4% - 26.4% = 1.0%
+#   1.0% of 1344px = ~13px padding (item_padding = 13)
+#
+# Item Dimensions & Stride:
+# 5 items total, item_height = 37px, item_spacing = 11px -> stride = 48px
+# Total menu height: (5 * 37) + (4 * 11) = 185 + 44 = 229px
+# 229px / 756px = 30.29% (~30.3% boot_menu height)
+#
+# NOTE: Pixel values for item_height and item_spacing do not scale dynamically with GRUB resolution.
+# Precise text alignment to baked background elements is exact near 1344x756 / 16:9 aspect ratio
+# and approximate at alternative screen resolutions.
+
+desktop-image: "background.png"
+desktop-image-scale-method: "stretch"
+desktop-color: "#000000"
+terminal-font: "Unifont Regular 16"
+title-text: ""
+
++ boot_menu {
+  left = 26.4%
+  top = 40.5%
+  width = 47.2%
+  height = 30.3%
+  item_font = "Unifont Regular 16"
+  item_color = "#ffffff"
+  selected_item_color = "#7ee7ff"
+  selected_item_pixmap_style = "select_*.png"
+  item_height = 37
+  item_spacing = 11
+  item_padding = 13
+  item_icon_space = 0
+  scrollbar = false
+}
