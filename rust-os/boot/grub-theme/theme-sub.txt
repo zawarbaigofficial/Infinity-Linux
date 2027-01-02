@@ -1,6 +1,20 @@
-# Submenu theme for Infinity Linux GRUB.
-# Uses normal size-21 font and item_pixmap_style to cover baked main labels
-# with an opaque dark slice, providing clean readable text in submenus.
+# Submenu theme: submenu titles are NOT baked into the art, so here GRUB
+# text itself must be the single readable label. Both unselected and
+# selected use size-21; unselected rows sit on the opaque item_c.png
+# slice and the selected row on the opaque select-sub_c.png slice (both
+# generated in build-live-iso.sh), so baked main-menu labels never ghost
+# through behind submenu text. The main menu's translucent select_c.png
+# (alpha 0.30) must NOT be reused here for exactly that reason; the
+# selected pixmap is drawn behind the text, so it cannot hide it.
+#
+# Geometry matches theme.txt where it matters: same top (41%-3, first
+# row on the baked bar at 756/768/720) and same 42px stride, expressed
+# as item_height 42 + item_spacing 0 so the opaque slices form one
+# contiguous cover with no gaps showing baked label slivers between
+# rows. left/width are wider than the main menu (25%/49% vs 26%+7/47%)
+# to fit long titles ("Start Infinity Linux (safe GPU / software
+# rendering)") at size 21 and still cover the baked bar extent
+# (right edge: 1280->947 vs baked 941, 1366->1011 vs baked 1004).
 desktop-image: "background.png"
 desktop-image-scale-method: "stretch"
 desktop-color: "#000000"
@@ -9,16 +23,17 @@ terminal-font: "GNU Unifont Regular 16"
 
 + boot_menu {
   left = 25%
-  top = 40%-7
+  top = 41%-3
   width = 49%
   height = 36%
   item_font = "DejaVu Sans Regular 21"
+  selected_item_font = "DejaVu Sans Regular 21"
   item_color = "#ffffff"
   selected_item_color = "#7ee7ff"
   item_pixmap_style = "item_*.png"
-  selected_item_pixmap_style = "select_*.png"
-  item_height = 39
-  item_spacing = 2
+  selected_item_pixmap_style = "select-sub_*.png"
+  item_height = 42
+  item_spacing = 0
   item_padding = 14
   item_icon_space = 0
   icon_width = 0
