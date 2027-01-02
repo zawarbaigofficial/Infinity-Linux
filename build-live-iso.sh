@@ -2064,12 +2064,14 @@ install_grub_assets() {
     local bg_jpg="$RUST_DIR/boot/assets/GrubMenu.jpeg"
     local boot_jpg="$RUST_DIR/boot/assets/BootScreen.jpeg"
     local theme_src="$RUST_DIR/boot/grub-theme/theme.txt"
+    local theme_sub_src="$RUST_DIR/boot/grub-theme/theme-sub.txt"
     local custom_entry_src="$RUST_DIR/boot/grub/09_infinity"
     local font_src="$ROOTFS/usr/share/grub/unicode.pf2"
 
     [[ -f "$bg_jpg" ]] || die "Missing GRUB background artwork: $bg_jpg"
     [[ -f "$boot_jpg" ]] || die "Missing splash artwork: $boot_jpg"
     [[ -f "$theme_src" ]] || die "Missing GRUB theme source: $theme_src"
+    [[ -f "$theme_sub_src" ]] || die "Missing GRUB theme-sub source: $theme_sub_src"
     [[ -f "$custom_entry_src" ]] || die "Missing GRUB script source: $custom_entry_src"
     [[ -f "$font_src" ]] || die "Missing GRUB font in rootfs: $font_src"
 
@@ -2090,9 +2092,10 @@ install_grub_assets() {
     chroot "$ROOTFS" ffmpeg -y -i /tmp/grub_art_work/BootScreen.jpeg -frames:v 1 /tmp/grub_art_work/bootscreen.png >/dev/null 2>&1 \
         || die "Failed JPEG->PNG conversion for BootScreen.jpeg"
 
-    # Generate UI selection highlight slice (64x40 translucent cyan PNG so baked bar glow shows through)
+    # Generate UI selection highlight slice (64x40 cyan PNG, alpha 0.88: mostly opaque so
+    # baked label under selected row does not ghost through cyan selected text)
     log "Generating GRUB menu selection slice (select_c.png)..."
-    chroot "$ROOTFS" ffmpeg -y -f lavfi -i "color=c=0x1a4a66@0.60:s=64x40,format=rgba" -frames:v 1 /tmp/grub_art_work/select_c.png >/dev/null 2>&1 \
+    chroot "$ROOTFS" ffmpeg -y -f lavfi -i "color=c=0x1a4a66@0.88:s=64x40,format=rgba" -frames:v 1 /tmp/grub_art_work/select_c.png >/dev/null 2>&1 \
         || die "Failed generating select_c.png slice"
 
     # Optional resolution check via ffprobe if present in rootfs
@@ -2111,6 +2114,12 @@ install_grub_assets() {
     [[ -s "$work_dir/bootscreen.png" ]] || die "Generated bootscreen.png is empty or missing"
     [[ -s "$work_dir/select_c.png" ]]   || die "Generated select_c.png is empty or missing"
 
+    # Generate opaque item slice for submenu theme (covers baked main labels)
+    log "Generating GRUB submenu item slice (item_c.png)..."
+    chroot "$ROOTFS" ffmpeg -y -f lavfi -i "color=c=0x0d1f33@1.0:s=64x40,format=rgba" -frames:v 1 /tmp/grub_art_work/item_c.png >/dev/null 2>&1 \
+        || die "Failed generating item_c.png slice"
+    [[ -s "$work_dir/item_c.png" ]] || die "Generated item_c.png is empty or missing"
+
     # Target directories inside rootfs
     local rootfs_theme="$ROOTFS/boot/grub/themes/infinity"
     local rootfs_backup="$ROOTFS/usr/share/infinity/grub-theme"
@@ -2119,14 +2128,18 @@ install_grub_assets() {
 
     # Install theme assets into both primary and backup/installer locations
     cp "$theme_src" "$rootfs_theme/theme.txt"
+    cp "$theme_sub_src" "$rootfs_theme/theme-sub.txt"
     cp "$work_dir/background.png" "$rootfs_theme/background.png"
     cp "$work_dir/bootscreen.png" "$rootfs_theme/bootscreen.png"
     cp "$work_dir/select_c.png" "$rootfs_theme/select_c.png"
+    cp "$work_dir/item_c.png" "$rootfs_theme/item_c.png"
 
     cp "$theme_src" "$rootfs_backup/theme.txt"
+    cp "$theme_sub_src" "$rootfs_backup/theme-sub.txt"
     cp "$work_dir/background.png" "$rootfs_backup/background.png"
     cp "$work_dir/bootscreen.png" "$rootfs_backup/bootscreen.png"
     cp "$work_dir/select_c.png" "$rootfs_backup/select_c.png"
+    cp "$work_dir/item_c.png" "$rootfs_backup/item_c.png"
 
     # Install unicode.pf2
     cp "$font_src" "$ROOTFS/boot/grub/fonts/unicode.pf2"
@@ -2139,6 +2152,15 @@ install_grub_assets() {
     [[ -s "$work_dir/infinity-sans-21.pf2" ]] || die "Generated font $work_dir/infinity-sans-21.pf2 is missing or empty"
     cp "$work_dir/infinity-sans-21.pf2" "$ROOTFS/boot/grub/fonts/infinity-sans-21.pf2"
     cp "$work_dir/infinity-sans-21.pf2" "$rootfs_backup/infinity-sans-21.pf2"
+
+    # Tiny size-2 font: hides unselected GRUB text (no alpha in GRUB colors),
+    # baked exact-art labels show singly; selected uses size-21.
+    log "Generating GRUB tiny theme font (infinity-sans-2.pf2)..."
+    chroot "$ROOTFS" grub-mkfont -s 2 -o /tmp/grub_art_work/infinity-sans-2.pf2 /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf \
+        || die "Failed generating infinity-sans-2.pf2 font"
+    [[ -s "$work_dir/infinity-sans-2.pf2" ]] || die "Generated font $work_dir/infinity-sans-2.pf2 is missing or empty"
+    cp "$work_dir/infinity-sans-2.pf2" "$ROOTFS/boot/grub/fonts/infinity-sans-2.pf2"
+    cp "$work_dir/infinity-sans-2.pf2" "$rootfs_backup/infinity-sans-2.pf2"
 
     # Install custom menu script 09_infinity
     cp "$custom_entry_src" "$ROOTFS/etc/grub.d/09_infinity"
@@ -2284,7 +2306,7 @@ assert_boot_layout() {
 
     # Verify GRUB theme files exist and are non-empty
     local theme_dir="$ISO_ROOT/boot/grub/themes/infinity"
-    local required_theme_files=("theme.txt" "background.png" "bootscreen.png" "select_c.png")
+    local required_theme_files=("theme.txt" "theme-sub.txt" "background.png" "bootscreen.png" "select_c.png" "item_c.png")
     for tf in "${required_theme_files[@]}"; do
         if [[ ! -s "$theme_dir/$tf" ]]; then
             die "GRUB theme file missing or empty: $theme_dir/$tf"
@@ -2297,6 +2319,9 @@ assert_boot_layout() {
     fi
     if [[ ! -s "$ISO_ROOT/boot/grub/fonts/infinity-sans-21.pf2" ]]; then
         die "GRUB font missing or empty: $ISO_ROOT/boot/grub/fonts/infinity-sans-21.pf2"
+    fi
+    if [[ ! -s "$ISO_ROOT/boot/grub/fonts/infinity-sans-2.pf2" ]]; then
+        die "GRUB font missing or empty: $ISO_ROOT/boot/grub/fonts/infinity-sans-2.pf2"
     fi
     if [[ ! -s "$ISO_ROOT/EFI/BOOT/BOOTX64.EFI" ]]; then
         die "EFI bootloader missing or empty: $ISO_ROOT/EFI/BOOT/BOOTX64.EFI"
@@ -2454,6 +2479,7 @@ build_iso() {
   cp -a "${ROOTFS}/boot/grub/themes/infinity/." "${ISO_ROOT}/boot/grub/themes/infinity/"
   cp "${ROOTFS}/boot/grub/fonts/unicode.pf2" "${ISO_ROOT}/boot/grub/fonts/unicode.pf2"
   cp "${ROOTFS}/boot/grub/fonts/infinity-sans-21.pf2" "${ISO_ROOT}/boot/grub/fonts/infinity-sans-21.pf2"
+  cp "${ROOTFS}/boot/grub/fonts/infinity-sans-2.pf2" "${ISO_ROOT}/boot/grub/fonts/infinity-sans-2.pf2"
   make_grub_boot_images
   assert_boot_layout
 
