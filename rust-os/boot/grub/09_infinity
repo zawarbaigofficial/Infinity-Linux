@@ -1,0 +1,143 @@
+#!/bin/sh
+set -e
+
+# Installed system GRUB script fragment for Infinity Linux (/etc/grub.d/09_infinity)
+
+if [ -r /etc/default/grub ]; then
+    . /etc/default/grub
+fi
+
+DEFAULT_CMDLINE="quiet splash loglevel=3 udev.log_priority=3 rd.udev.log_priority=3 vt.global_cursor_default=0 consoleblank=0"
+CMDLINE="${GRUB_CMDLINE_LINUX_DEFAULT:-$DEFAULT_CMDLINE}"
+
+KERNEL=""
+INITRD=""
+KERNEL_VER=""
+
+# Locate the newest kernel in /boot
+if ls /boot/vmlinuz-* >/dev/null 2>&1; then
+    KERNEL=$(ls -1 /boot/vmlinuz-* 2>/dev/null | sort -V | tail -n1)
+    if [ -f "$KERNEL" ]; then
+        KERNEL_VER=$(basename "$KERNEL" | sed 's/^vmlinuz-//')
+        if [ -f "/boot/initrd.img-${KERNEL_VER}" ]; then
+            INITRD="/boot/initrd.img-${KERNEL_VER}"
+        elif [ -f "/boot/initramfs-${KERNEL_VER}.img" ]; then
+            INITRD="/boot/initramfs-${KERNEL_VER}.img"
+        elif [ -f "/boot/initramfs-${KERNEL_VER}" ]; then
+            INITRD="/boot/initramfs-${KERNEL_VER}"
+        elif [ -f "/boot/initramfs.img" ]; then
+            INITRD="/boot/initramfs.img"
+        fi
+    fi
+fi
+
+if [ -z "$KERNEL" ] || [ ! -f "$KERNEL" ]; then
+    echo "09_infinity: Warning: No vmlinuz kernel found in /boot" >&2
+    exit 0
+fi
+
+ROOT_UUID=""
+ROOT_DEVICE=""
+if command -v grub-probe >/dev/null 2>&1; then
+    ROOT_UUID=$(grub-probe --target=fs_uuid / 2>/dev/null || true)
+    ROOT_DEVICE=$(grub-probe --target=device / 2>/dev/null || true)
+fi
+
+if [ -n "$ROOT_UUID" ]; then
+    ROOT_ARG="root=UUID=${ROOT_UUID} rw"
+    SEARCH_LINE="search --no-floppy --fs-uuid --set=root ${ROOT_UUID}"
+elif [ -n "$ROOT_DEVICE" ]; then
+    ROOT_ARG="root=${ROOT_DEVICE} rw"
+    SEARCH_LINE=""
+else
+    ROOT_ARG="rw"
+    SEARCH_LINE=""
+fi
+
+cat << 'EOF'
+insmod part_gpt
+insmod part_msdos
+insmod ext2
+insmod fat
+insmod search
+insmod search_fs_uuid
+insmod png
+insmod linux
+insmod echo
+
+menuentry 'Start Infinity Linux' {
+EOF
+
+if [ -n "$SEARCH_LINE" ]; then
+    echo "    $SEARCH_LINE"
+fi
+
+cat << EOF
+    if background_image /boot/grub/themes/infinity/bootscreen.png; then true; fi
+    linux ${KERNEL} ${ROOT_ARG} ${CMDLINE}
+EOF
+
+if [ -n "$INITRD" ]; then
+    echo "    initrd ${INITRD}"
+fi
+
+cat << 'EOF'
+}
+
+submenu 'Advanced options for Infinity Linux' {
+    menuentry 'Start Infinity Linux (safe GPU / software rendering)' {
+EOF
+
+if [ -n "$SEARCH_LINE" ]; then
+    echo "        $SEARCH_LINE"
+fi
+
+cat << EOF
+        if background_image /boot/grub/themes/infinity/bootscreen.png; then true; fi
+        linux ${KERNEL} ${ROOT_ARG} ${CMDLINE} infinity.softgpu=1
+EOF
+
+if [ -n "$INITRD" ]; then
+    echo "        initrd ${INITRD}"
+fi
+
+cat << 'EOF'
+    }
+    menuentry 'Start Infinity Linux (verbose diagnostics)' {
+EOF
+
+if [ -n "$SEARCH_LINE" ]; then
+    echo "        $SEARCH_LINE"
+fi
+
+cat << EOF
+        linux ${KERNEL} ${ROOT_ARG} loglevel=7 infinity.pnp=auto infinity.splash=0
+EOF
+
+if [ -n "$INITRD" ]; then
+    echo "        initrd ${INITRD}"
+fi
+
+cat << 'EOF'
+    }
+    menuentry 'Start Infinity Linux (debug rescue shell)' {
+EOF
+
+if [ -n "$SEARCH_LINE" ]; then
+    echo "        $SEARCH_LINE"
+fi
+
+cat << EOF
+        linux ${KERNEL} ${ROOT_ARG} loglevel=7 infinity.pnp=auto infinity.splash=0 infinity.debug=1
+EOF
+
+if [ -n "$INITRD" ]; then
+    echo "        initrd ${INITRD}"
+fi
+
+cat << 'EOF'
+    }
+}
+EOF
+
+exit 0
