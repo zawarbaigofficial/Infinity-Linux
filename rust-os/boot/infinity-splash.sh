@@ -404,7 +404,9 @@ find_ffmpeg() {
 }
 
 # ============================================================================
-# Prepare frame: try cached, ffmpeg, pre-rendered, fallback
+# Prepare frame order: (1) cached, (2) pre-rendered exact-size .bgra.gz
+# (BGRA only, no ffmpeg needed in initramfs), (3) ffmpeg + JPEG,
+# (4) largest pre-rendered that fits, (5) text fallback
 # Sets FRAME_FILE, PADDED_FRAME, SRC_W, SRC_H, SRC_OX, SRC_OY, FALLBACK_MODE, FALLBACK_REASON
 # ============================================================================
 prepare_frame() {
@@ -423,7 +425,24 @@ prepare_frame() {
         fi
     fi
 
-    # 2. ffmpeg + JPEG (rootfs)
+    # 2. Pre-rendered exact-size .bgra.gz (BGRA only; gunzip is in busybox)
+    local prerendered="${ASSET_DIR}/boot-${FB_W}x${FB_H}.bgra.gz"
+    if [ -f "$prerendered" ] && [ "$FB_ORDER" = "BGRA" ]; then
+        if gunzip -c "$prerendered" >"$cached" 2>/dev/null; then
+            local sz
+            set -- $(ls -l "$cached" 2>/dev/null) && sz=$5
+            if [ "$sz" -eq "$expected_size" ]; then
+                FRAME_FILE="$cached"
+                SRC_W=$FB_W; SRC_H=$FB_H; SRC_OX=0; SRC_OY=0
+                log_msg "Using pre-rendered exact frame: ${FB_W}x${FB_H}"
+                return 0
+            fi
+            rm -f "$cached"
+        fi
+    fi
+
+    # 3. ffmpeg + JPEG (rootfs; exact-size pre-render above wins so
+    # initramfs shows the frame without waiting for / probing ffmpeg)
     local ffmpeg_bin
     ffmpeg_bin=$(find_ffmpeg)
     if [ -n "$ffmpeg_bin" ] && [ -f "$JPEG_FILE" ]; then
@@ -444,22 +463,6 @@ prepare_frame() {
                 return 0
             fi
             rm -f "$tmp"
-        fi
-    fi
-
-    # 3. Pre-rendered exact size
-    local prerendered="${ASSET_DIR}/boot-${FB_W}x${FB_H}.bgra.gz"
-    if [ -f "$prerendered" ] && [ "$FB_ORDER" = "BGRA" ]; then
-        if gunzip -c "$prerendered" >"$cached" 2>/dev/null; then
-            local sz
-            set -- $(ls -l "$cached" 2>/dev/null) && sz=$5
-            if [ "$sz" -eq "$expected_size" ]; then
-                FRAME_FILE="$cached"
-                SRC_W=$FB_W; SRC_H=$FB_H; SRC_OX=0; SRC_OY=0
-                log_msg "Using pre-rendered exact frame: ${FB_W}x${FB_H}"
-                return 0
-            fi
-            rm -f "$cached"
         fi
     fi
 
@@ -905,7 +908,7 @@ cleanup() {
     # Restore stty
     [ -n "$SAVED_STTY" ] && [ -c "$TTY_DEV" ] && stty "$SAVED_STTY" <"$TTY_DEV" 2>/dev/null || true
     # Restore cursor blink if we disabled it AND file writable
-    [ -n "$CURSOR_BLINK_SAVED" ] && [ -w /sys/class/graphics/fbcon/cursor_blink ] && echo "$CURSOR_BLINK_SAVED" >/sys/class/graphics/fbcon/cursor_blink 2>/dev/null || true
+    [ -n "$CURSOR_BLINK_SAVED" ] && [ -w /sys/class/graphics/fbcon/cursor_blink ] && echo "$CURSOR_BLINK_SAVED" 2>/dev/null >/sys/class/graphics/fbcon/cursor_blink || true
     # ANSI reset, clear, show cursor on TTY
     [ -n "$TTY_FD" ] && printf '\033[0m\033[H\033[2J\033[?25h' >&3 2>/dev/null || true
     # Remove pidfile if ours
@@ -1007,7 +1010,7 @@ cmd_run() {
 
     # Disable cursor blink if possible
     CURSOR_BLINK_SAVED=$(cat /sys/class/graphics/fbcon/cursor_blink 2>/dev/null || printf '')
-    [ -n "$CURSOR_BLINK_SAVED" ] && echo 0 >/sys/class/graphics/fbcon/cursor_blink 2>/dev/null || true
+    [ -n "$CURSOR_BLINK_SAVED" ] && echo 0 2>/dev/null >/sys/class/graphics/fbcon/cursor_blink || true
 
     # Raw-ish TTY for Esc polling
     stty -echo -icanon min 0 time 1 <"$TTY_DEV" 2>/dev/null || true
