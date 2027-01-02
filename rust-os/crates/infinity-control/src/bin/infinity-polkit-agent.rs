@@ -1095,22 +1095,88 @@ impl PromptApp {
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::none()
-                    .fill(palette().canvas)
-                    .inner_margin(egui::Margin::same(22.0)),
+                    .fill(egui::Color32::TRANSPARENT)
+                    .inner_margin(egui::Margin::same(10.0)),
             )
             .show(ctx, |ui| {
-                ui.label(
-                    egui::RichText::new("Authentication Required")
-                        .size(21.0)
-                        .strong()
-                        .color(palette().text),
-                );
-                ui.label(
-                    egui::RichText::new("Infinity OS needs your permission to continue.")
-                        .size(12.5)
-                        .color(palette().text_dim),
-                );
-                ui.add_space(10.0);
+                let c = palette().canvas;
+                let glass_fill = egui::Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), 242);
+                let stroke_color = if palette().light {
+                    egui::Color32::from_black_alpha(30)
+                } else {
+                    egui::Color32::from_white_alpha(45)
+                };
+                egui::Frame::none()
+                    .fill(glass_fill)
+                    .rounding(egui::Rounding::same(22.0))
+                    .stroke(egui::Stroke::new(1.0_f32, stroke_color))
+                    .shadow(egui::Shadow {
+                        offset: egui::Vec2::new(0.0, 10.0),
+                        blur: 28.0,
+                        spread: 0.0,
+                        color: egui::Color32::from_black_alpha(110),
+                    })
+                    .inner_margin(egui::Margin::same(20.0))
+                    .show(ui, |ui| {
+                        let header_resp = ui.horizontal(|ui| {
+                            let (badge_rect, _) = ui.allocate_exact_size(
+                                egui::Vec2::splat(44.0),
+                                egui::Sense::hover(),
+                            );
+                            let painter = ui.painter();
+                            let center = badge_rect.center();
+                            painter.circle_filled(
+                                center,
+                                22.0,
+                                egui::Color32::from_rgb(0x14, 0x2A, 0x6B),
+                            );
+                            painter.circle_stroke(
+                                center,
+                                22.0,
+                                egui::Stroke::new(1.0_f32, egui::Color32::from_white_alpha(70)),
+                            );
+                            let a = 13.0_f32;
+                            let points: Vec<egui::Pos2> = (0..=64)
+                                .map(|i| {
+                                    let t = (i as f32 / 64.0) * std::f32::consts::TAU;
+                                    let sin_t = t.sin();
+                                    let cos_t = t.cos();
+                                    let denom = 1.0 + sin_t * sin_t;
+                                    let x = a * cos_t / denom;
+                                    let y = a * sin_t * cos_t / denom;
+                                    center + egui::Vec2::new(x, y)
+                                })
+                                .collect();
+                            painter.add(egui::Shape::line(
+                                points,
+                                egui::Stroke::new(2.6_f32, egui::Color32::WHITE),
+                            ));
+
+                            ui.vertical(|ui| {
+                                ui.label(
+                                    egui::RichText::new("Authentication Required")
+                                        .size(21.0)
+                                        .strong()
+                                        .color(palette().text),
+                                );
+                                ui.label(
+                                    egui::RichText::new(
+                                        "Infinity Linux needs your permission to continue.",
+                                    )
+                                    .size(12.5)
+                                    .color(palette().text_dim),
+                                );
+                            });
+                        });
+                        let drag = ui.interact(
+                            header_resp.response.rect,
+                            egui::Id::new("polkit-header-drag"),
+                            egui::Sense::drag(),
+                        );
+                        if drag.drag_started() {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                        }
+                        ui.add_space(10.0);
                 // Keep Cancel / Authenticate pinned at the bottom. The request
                 // and account content scrolls when a long message or PAM error
                 // makes the dialog taller than its window.
@@ -1229,6 +1295,7 @@ impl PromptApp {
                     .size(11.0)
                     .color(palette().text_dim),
                 );
+                    });
             });
 
         if let Some(index) = new_selected {
@@ -1252,6 +1319,10 @@ impl Drop for PromptApp {
 }
 
 impl eframe::App for PromptApp {
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        [0.0, 0.0, 0.0, 0.0]
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_helper(ctx);
         if ctx.input(|i| i.viewport().close_requested()) && !self.done {
@@ -1306,7 +1377,9 @@ fn run_prompt() -> i32 {
             .with_app_id("infinity-polkit-agent")
             .with_inner_size([480.0, 540.0])
             .with_min_inner_size([420.0, 380.0])
-            .with_resizable(false),
+            .with_resizable(false)
+            .with_decorations(false)
+            .with_transparent(true),
         ..Default::default()
     };
     let run = eframe::run_native(
