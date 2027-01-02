@@ -654,6 +654,56 @@ fi
 if ! chroot "$TARGET" sh -c 'command -v update-initramfs >/dev/null 2>&1'; then
   die "initramfs-tools is missing from the image; cannot create the boot initramfs."
 fi
+# Align GRUB configuration, theme, and entry scripts in $TARGET
+log "Aligning GRUB configuration and theme in target..."
+
+# Ensure theme files exist in target /boot/grub/themes/infinity
+if [ ! -d "$TARGET/boot/grub/themes/infinity" ]; then
+    mkdir -p "$TARGET/boot/grub/themes/infinity"
+fi
+
+if [ ! -f "$TARGET/boot/grub/themes/infinity/theme.txt" ]; then
+    if [ -d "$TARGET/usr/share/infinity/grub-theme" ]; then
+        log "Restoring GRUB theme files from /usr/share/infinity/grub-theme..."
+        cp -a "$TARGET/usr/share/infinity/grub-theme/." "$TARGET/boot/grub/themes/infinity/"
+    else
+        log "warning: GRUB theme backup not found in target; proceeding without custom theme."
+    fi
+fi
+
+# Ensure 09_infinity is executable and stock 10_linux is disabled (0644)
+if [ -f "$TARGET/etc/grub.d/09_infinity" ]; then
+    chmod 0755 "$TARGET/etc/grub.d/09_infinity"
+fi
+for stock_script in 10_linux 20_linux_xen 30_os-prober; do
+    if [ -f "$TARGET/etc/grub.d/$stock_script" ]; then
+        chmod 0644 "$TARGET/etc/grub.d/$stock_script"
+    fi
+done
+
+# Helper function to set or append GRUB key/value pairs safely using | delimiter
+set_grub_target_key() {
+    local key="$1"
+    local val="$2"
+    local file="$TARGET/etc/default/grub"
+    if [ ! -f "$file" ]; then
+        echo "$key=\"$val\"" >> "$file"
+        return
+    fi
+    if grep -q "^[[:space:]]*${key}=" "$file"; then
+        sed -i "s|^[[:space:]]*${key}=.*|${key}=\"${val}\"|" "$file"
+    else
+        echo "${key}=\"${val}\"" >> "$file"
+    fi
+}
+
+set_grub_target_key "GRUB_TIMEOUT" "5"
+set_grub_target_key "GRUB_TIMEOUT_STYLE" "menu"
+set_grub_target_key "GRUB_DISTRIBUTOR" "Infinity Linux"
+set_grub_target_key "GRUB_GFXMODE" "auto"
+set_grub_target_key "GRUB_THEME" "/boot/grub/themes/infinity/theme.txt"
+set_grub_target_key "GRUB_DISABLE_OS_PROBER" "true"
+
 chroot "$TARGET" update-initramfs -u -k all >>"$LOG" 2>&1 || die "update-initramfs failed. See $LOG."
 log "initramfs created"
 
@@ -678,6 +728,11 @@ chroot "$TARGET" grub-mkconfig -o /boot/grub/grub.cfg >>"$LOG" 2>&1 || die "grub
 if [ ! -s "$TARGET/boot/grub/grub.cfg" ]; then
   die "grub.cfg is missing or empty; install is incomplete/not bootable yet. Re-running the installer is safe."
 fi
+# Verification after grub-mkconfig runs
+if [ ! -f "$TARGET/boot/grub/grub.cfg" ] || ! grep -q "Start Infinity Linux" "$TARGET/boot/grub/grub.cfg"; then
+    die "Generated grub.cfg is missing or does not contain 'Start Infinity Linux' entry."
+fi
+
 vmlinuz_found=0
 for f in "$TARGET/boot"/vmlinuz-*; do
   [ -s "$f" ] && vmlinuz_found=1 && break
