@@ -1,40 +1,30 @@
-# Infinity Linux GRUB Theme
-# Art Resolution: 1344x756 (16:9 aspect ratio)
-#
-# Alignment & Geometric Math:
-# Baked Menu Box: left 25%, top 38.3%, width 50%, height 39.4%
-# Baked First Highlight Bar: left 26.4%, top 40.5%, width 47.2%, height 4.9% (37px height)
-# Baked Text Target X: 27.4%
-#   Offset from boot_menu left (26.4%): 27.4% - 26.4% = 1.0%
-#   1.0% of 1344px = ~13px padding (item_padding = 13)
-#
-# Item Dimensions & Stride:
-# 5 items total, item_height = 37px, item_spacing = 11px -> stride = 48px
-# Total menu height: (5 * 37) + (4 * 11) = 185 + 44 = 229px
-# 229px / 756px = 30.29% (~30.3% boot_menu height)
-#
-# NOTE: Pixel values for item_height and item_spacing do not scale dynamically with GRUB resolution.
-# Precise text alignment to baked background elements is exact near 1344x756 / 16:9 aspect ratio
-# and approximate at alternative screen resolutions.
+# Measured baked geometry: bar x356..988 y307..346, text x370, cap-tops 320/363/405/447/490 stride42.5
+# QEMU findings: icon area added +32px to text x unless icon_width=0 and icon_height=0 (with item_icon_space=0);
+# GRUB adds ~11px internal top offset (top=40%-8 aligns first row; row1 exact, rows2-5 0,+1,+3,+4px; text x +1..3px);
+# item_height=39 item_spacing=3 (stride42) best compromise 720p/native/768p;
+# boot_menu height must be 36% or 5th item hidden by GRUB (30%/32% hid it, 36% shows all 5; taller box invisible);
+# px sizes do not scale (exact near 1344x756/16:9, approximate elsewhere); decimal percentages invalid.
 
 desktop-image: "background.png"
 desktop-image-scale-method: "stretch"
 desktop-color: "#000000"
-terminal-font: "Unifont Regular 16"
 title-text: ""
+terminal-font: "GNU Unifont Regular 16"
 
 + boot_menu {
-  left = 26.4%
-  top = 40.5%
-  width = 47.2%
-  height = 30.3%
-  item_font = "Unifont Regular 16"
+  left = 26%+7
+  top = 40%-8
+  width = 47%+2
+  height = 36%
+  item_font = "DejaVu Sans Regular 21"
   item_color = "#ffffff"
   selected_item_color = "#7ee7ff"
   selected_item_pixmap_style = "select_*.png"
-  item_height = 37
-  item_spacing = 11
-  item_padding = 13
+  item_height = 39
+  item_spacing = 3
+  item_padding = 14
   item_icon_space = 0
+  icon_width = 0
+  icon_height = 0
   scrollbar = false
 }
