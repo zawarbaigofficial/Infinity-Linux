@@ -102,7 +102,7 @@ pub const APPS: &[AppEntry] = &[
     },
     AppEntry {
         id: AppId::Installer,
-        name: "Install Infinity OS",
+        name: "Install Infinity Linux",
         subtitle: "Install to a disk: partitions, user, password, sudo",
         icon: IconKind::Installer,
     },
@@ -438,7 +438,7 @@ pub fn launch_external(id: AppId) -> bool {
         }
         AppId::Installer => {
             let mut c = Command::new("/usr/bin/infinity-install-gui");
-            spawn_detached(&mut c, "Install Infinity OS")
+            spawn_detached(&mut c, "Install Infinity Linux")
         }
         AppId::Screenshot => {
             let mut c = Command::new("infinity-screenshot");
@@ -734,6 +734,8 @@ const BUILTIN_BINARIES: &[&str] = &[
 const BUILTIN_NAMES: &[&str] = &[
     "install infinity os",
     "install system",
+    "install infinity os",
+    "install infinity linux",
     "screenshot",
     "settings",
     "brave browser",
@@ -1232,17 +1234,18 @@ pub fn paint_icon(ui: &Ui, rect: Rect, tex: Option<&TextureHandle>, kind: IconKi
             p.rect_filled(rect, Rounding::same(radius), Color32::from_rgb(0x12, 0x15, 0x1A));
             p.rect_stroke(rect, Rounding::same(radius), Stroke::new(1.2, Color32::from_rgb(0x33, 0x41, 0x55)));
             let tc = c + Vec2::new(0.0, 2.0 * s);
+            let term_green = Color32::from_rgb(0x4D, 0xFF, 0x7C);
             p.line_segment(
                 [tc + Vec2::new(-10.0 * s, -6.0 * s), tc + Vec2::new(-4.0 * s, -2.0 * s)],
-                Stroke::new(2.5, Color32::from_rgb(0x34, 0xD3, 0x99)),
+                Stroke::new(2.5, term_green),
             );
             p.line_segment(
                 [tc + Vec2::new(-4.0 * s, -2.0 * s), tc + Vec2::new(-10.0 * s, 2.0 * s)],
-                Stroke::new(2.5, Color32::from_rgb(0x34, 0xD3, 0x99)),
+                Stroke::new(2.5, term_green),
             );
             p.line_segment(
                 [tc + Vec2::new(-2.0 * s, 3.0 * s), tc + Vec2::new(8.0 * s, 3.0 * s)],
-                Stroke::new(2.5, Color32::from_rgb(0x22, 0xD3, 0xEE)),
+                Stroke::new(2.5, term_green),
             );
         }
         IconKind::Network => {
@@ -1361,11 +1364,26 @@ pub fn paint_icon(ui: &Ui, rect: Rect, tex: Option<&TextureHandle>, kind: IconKi
             }
         }
         _ => {
-            p.rect_filled(rect, Rounding::same(radius), theme::ELEVATED);
+            p.rect_filled(
+                rect,
+                Rounding::same(radius),
+                Color32::from_rgb(0x2A, 0x34, 0x48),
+            );
+            let inner = rect.shrink2(Vec2::new(rect.width() * 0.08, rect.height() * 0.08));
+            p.rect_filled(
+                inner,
+                Rounding::same(radius * 0.8),
+                Color32::from_rgb(0x35, 0x42, 0x5C),
+            );
+            p.hline(
+                rect.x_range().shrink(radius * 0.5),
+                rect.top() + rect.height() * 0.04,
+                Stroke::new(1.0, Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 28)),
+            );
             p.rect_stroke(
                 rect,
                 Rounding::same(radius),
-                Stroke::new(1.0, theme::BORDER_STRONG),
+                Stroke::new(1.0, Color32::from_rgb(0x55, 0x65, 0x82)),
             );
             let win = Rect::from_center_size(
                 c,
@@ -1391,6 +1409,68 @@ pub fn paint_icon(ui: &Ui, rect: Rect, tex: Option<&TextureHandle>, kind: IconKi
             );
         }
     }
+}
+
+pub fn paint_icon_named(ui: &Ui, rect: Rect, tex: Option<&TextureHandle>, kind: IconKind, name: &str) {
+    if tex.is_some() || kind != IconKind::Generic {
+        paint_icon(ui, rect, tex, kind);
+        return;
+    }
+
+    let painter = ui.painter();
+    
+    // Simple FNV-1a hash for deterministic hue
+    let mut hash: u64 = 2166136261;
+    for b in name.bytes() {
+        hash ^= b as u64;
+        hash = hash.wrapping_mul(16777619);
+    }
+    let hue = (hash % 3600) as f32 / 10.0;
+
+    // HSV to RGB conversion (S = 0.65, V = 0.85 for pleasant, vibrant color)
+    let s = 0.65f32;
+    let v = 0.85f32;
+    let c = v * s;
+    let x = c * (1.0 - ((hue / 60.0) % 2.0 - 1.0).abs());
+    let m = v - c;
+    let (r, g, b) = match (hue / 60.0) as i32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    let bg_color = Color32::from_rgb(
+        ((r + m) * 255.0).clamp(0.0, 255.0) as u8,
+        ((g + m) * 255.0).clamp(0.0, 255.0) as u8,
+        ((b + m) * 255.0).clamp(0.0, 255.0) as u8,
+    );
+
+    let rounding = Rounding::same(rect.width() * 0.2);
+    painter.rect_filled(rect, rounding, bg_color);
+
+    // Subtle lighter top gloss
+    let mut gloss_rect = rect;
+    gloss_rect.max.y = rect.min.y + rect.height() * 0.45;
+    let gloss_color = Color32::from_white_alpha(35);
+    painter.rect_filled(gloss_rect, Rounding { nw: rounding.nw, ne: rounding.ne, sw: 0.0, se: 0.0 }, gloss_color);
+
+    // Find first alphanumeric character
+    let first_char = name
+        .chars()
+        .find(|c| c.is_alphanumeric())
+        .map(|c| c.to_ascii_uppercase().to_string())
+        .unwrap_or_else(|| "?".to_string());
+
+    let font_id = FontId::proportional(rect.width() * 0.5);
+    painter.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        first_char,
+        font_id,
+        Color32::WHITE,
+    );
 }
 
 pub fn draw_wifi_glyph(p: &Painter, base: Pos2, color: Color32) {
@@ -1456,22 +1536,190 @@ pub fn set_bluetooth(on: bool) -> bool {
     status.map(|s| s.success()).unwrap_or(false)
 }
 
-pub fn volume_muted() -> Option<bool> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VolumeState {
+    pub percent: u32,
+    pub muted: bool,
+}
+
+fn run_timeout(args: &[&str]) -> Option<String> {
+    let mut full_args = vec!["3"];
+    full_args.extend_from_slice(args);
     let output = Command::new("timeout")
-        .args(["3", "wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@"])
+        .args(&full_args)
         .output()
         .ok()?;
     if !output.status.success() {
         return None;
     }
-    let text = String::from_utf8_lossy(&output.stdout);
-    Some(text.contains("[MUTED]"))
+    Some(String::from_utf8_lossy(&output.stdout).to_string())
+}
+
+fn status_timeout(args: &[&str]) -> bool {
+    let mut full_args = vec!["3"];
+    full_args.extend_from_slice(args);
+    Command::new("timeout")
+        .args(&full_args)
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+pub(crate) fn parse_wpctl_volume(text: &str) -> Option<VolumeState> {
+    // Expected: "Volume: 0.45" or "Volume: 0.45 [MUTED]"
+    let line = text.lines().find(|l| l.contains("Volume:"))?;
+    let parts: Vec<&str> = line.split_whitespace().collect();
+    let vol_str = parts.iter().position(|&p| p == "Volume:").and_then(|i| parts.get(i + 1))?;
+    let vol_f: f32 = vol_str.parse().ok()?;
+    let percent = (vol_f * 100.0).round().clamp(0.0, 100.0) as u32;
+    let muted = line.contains("[MUTED]");
+    Some(VolumeState { percent, muted })
+}
+
+pub(crate) fn parse_pactl_volume(vol: &str, mute: &str) -> Option<VolumeState> {
+    // vol output sample: "... 65% ..."
+    let pct_idx = vol.find('%')?;
+    let start = vol[..pct_idx]
+        .chars()
+        .rev()
+        .take_while(|c| c.is_ascii_digit())
+        .collect::<String>()
+        .chars()
+        .rev()
+        .collect::<String>();
+    let percent = start.parse::<u32>().ok()?.clamp(0, 100);
+    let muted = mute.to_lowercase().contains("yes");
+    Some(VolumeState { percent, muted })
+}
+
+pub(crate) fn parse_amixer_volume(text: &str) -> Option<VolumeState> {
+    // Expected line contains "[45%]" and either "[on]" or "[off]"
+    let line = text.lines().find(|l| l.contains('%'))?;
+    let pct_idx = line.find('%')?;
+    let start = line[..pct_idx]
+        .chars()
+        .rev()
+        .take_while(|c| c.is_ascii_digit())
+        .collect::<String>()
+        .chars()
+        .rev()
+        .collect::<String>();
+    let percent = start.parse::<u32>().ok()?.clamp(0, 100);
+
+    let muted = if line.contains("[off]") && !line.contains("[on]") {
+        true
+    } else if line.contains("[on]") {
+        false
+    } else {
+        false
+    };
+
+    Some(VolumeState { percent, muted })
+}
+
+pub fn volume_state() -> Option<VolumeState> {
+    if let Some(out) = run_timeout(&["wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@"]) {
+        if let Some(state) = parse_wpctl_volume(&out) {
+            return Some(state);
+        }
+    }
+
+    let pactl_vol = run_timeout(&["pactl", "get-sink-volume", "@DEFAULT_SINK@"]);
+    let pactl_mute = run_timeout(&["pactl", "get-sink-mute", "@DEFAULT_SINK@"]);
+    if let (Some(v), Some(m)) = (pactl_vol, pactl_mute) {
+        if let Some(state) = parse_pactl_volume(&v, &m) {
+            return Some(state);
+        }
+    }
+
+    if let Some(out) = run_timeout(&["amixer", "sget", "Master"]) {
+        if let Some(state) = parse_amixer_volume(&out) {
+            return Some(state);
+        }
+    }
+
+    None
+}
+
+pub fn set_volume(percent: u32) -> bool {
+    let p = percent.clamp(0, 100);
+    let wpctl_val = format!("{:.2}", p as f32 / 100.0);
+    if status_timeout(&["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", &wpctl_val]) {
+        return true;
+    }
+
+    let pactl_val = format!("{}%", p);
+    if status_timeout(&["pactl", "set-sink-volume", "@DEFAULT_SINK@", &pactl_val]) {
+        return true;
+    }
+
+    let amixer_val = format!("{}%", p);
+    if status_timeout(&["amixer", "sset", "Master", &amixer_val]) {
+        return true;
+    }
+
+    false
+}
+
+pub fn volume_muted() -> Option<bool> {
+    volume_state().map(|s| s.muted)
 }
 
 pub fn set_volume_muted(muted: bool) -> bool {
     let arg = if muted { "1" } else { "0" };
-    let status = Command::new("timeout")
-        .args(["3", "wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", arg])
-        .status();
-    status.map(|s| s.success()).unwrap_or(false)
+    if status_timeout(&["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", arg]) {
+        return true;
+    }
+
+    let pactl_arg = if muted { "yes" } else { "no" };
+    if status_timeout(&["pactl", "set-sink-mute", "@DEFAULT_SINK@", pactl_arg]) {
+        return true;
+    }
+
+    let amixer_arg = if muted { "mute" } else { "unmute" };
+    if status_timeout(&["amixer", "sset", "Master", amixer_arg]) {
+        return true;
+    }
+
+    false
+}
+
+#[cfg(test)]
+mod volume_tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_wpctl_volume() {
+        let s1 = "Volume: 0.45\n";
+        assert_eq!(parse_wpctl_volume(s1), Some(VolumeState { percent: 45, muted: false }));
+
+        let s2 = "Volume: 1.00 [MUTED]";
+        assert_eq!(parse_wpctl_volume(s2), Some(VolumeState { percent: 100, muted: true }));
+
+        let garbage = "Audio is broken";
+        assert_eq!(parse_wpctl_volume(garbage), None);
+    }
+
+    #[test]
+    fn test_parse_pactl_volume() {
+        let v = "Volume: front-left: 65536 / 100% / -0.00 dB";
+        let m_yes = "Mute: yes";
+        let m_no = "Mute: no";
+
+        assert_eq!(parse_pactl_volume(v, m_yes), Some(VolumeState { percent: 100, muted: true }));
+        assert_eq!(parse_pactl_volume(v, m_no), Some(VolumeState { percent: 100, muted: false }));
+
+        assert_eq!(parse_pactl_volume("no percent here", m_no), None);
+    }
+
+    #[test]
+    fn test_parse_amixer_volume() {
+        let a1 = "  Capabilities: pvolume pswitch\n  Playback channels: Front Left - Front Right\n  Limits: Playback 0 - 64\n  Mono::\n  PlayBack 32 [50%] [on]";
+        assert_eq!(parse_amixer_volume(a1), Some(VolumeState { percent: 50, muted: false }));
+
+        let a2 = "  PlayBack 32 [80%] [off]";
+        assert_eq!(parse_amixer_volume(a2), Some(VolumeState { percent: 80, muted: true }));
+
+        assert_eq!(parse_amixer_volume("completely invalid"), None);
+    }
 }
