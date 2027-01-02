@@ -40,7 +40,7 @@ start_splash() {
     SPLASH_PID=$!
 
     local i=0
-    while [ $i -lt 30 ]; do
+    while [ $i -lt 150 ]; do
       if [ -f "${SPLASH_PIDFILE}.ready" ]; then
         read -r _splash_pid < "$SPLASH_PIDFILE" 2>/dev/null || _splash_pid=""
         if [ -n "$_splash_pid" ] && kill -0 "$_splash_pid" 2>/dev/null; then
@@ -58,6 +58,14 @@ start_splash() {
       i=$((i + 1))
     done
 
+    # If splash process still alive after timeout, adopt it (keep SPLASH_ACTIVE=1)
+    if kill -0 "$SPLASH_PID" 2>/dev/null; then
+        SPLASH_ACTIVE=1
+        quiet_console
+        echo "infinity-boot: splash still running after timeout, adopting existing splash" >> "$SPLASH_LOG" 2>/dev/null || true
+        echo "infinity-boot: splash still running after timeout, adopting existing splash" > /dev/ttyS0 2>/dev/null || true
+        return 0
+    fi
     SPLASH_ACTIVE=0
     restore_console
     /bin/infinity-splash stop --pidfile "$SPLASH_PIDFILE" >/dev/null 2>&1 || true
