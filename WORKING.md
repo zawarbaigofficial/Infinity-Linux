@@ -115,6 +115,15 @@ Rules:
 
 ## Work log
 
+### 2027-01-02 — GRUB replaces Limine, exact boot art, Drive wallpapers
+- **Agent:** InfinityLinuxManager integrator; code by free Gemini/OpenRouter/Cloudflare agents in parallel slices A/B/C
+- **Commit:** `6cb11f3` (plus one-file PAT commits before it)
+- **Changed:** Limine removed from ISO build; GRUB standalone EFI + BIOS hybrid ISO, exact supplied GrubMenu.jpeg as menu background (JPEG->PNG only, unaltered) with entries Start Infinity Linux / Start Infinity Linux (Live) / Persistence With USB / Troubleshoot and tests / Advanced options for Infinity Linux (safe GPU, verbose, memtest-if-present, fwsetup, persistence+safe, debug under submenus); Persistence With USB = infinity.persistence=1, ext4 LABEL=INFINITY_PERSIST overlay with RAM fallback; installed GRUB theme + 09_infinity entries aligned (Calamares + TUI); boot splash = exact BootScreen.jpeg unaltered letterboxed + blue circulating arc around small infinity (50%,74%), Esc boot text preserved; 5 Google Drive Wallpapers added (infinity-bloom/glass/universe/radiation/galaxy PNG, pixel-identical), old 6 wallpapers kept, Settings picker list extended.
+- **Files:** `build-live-iso.sh`, `rust-os/boot/grub/*`, `rust-os/boot/grub-theme/theme.txt`, `rust-os/boot/assets/{BootScreen,GrubMenu}.jpeg`, `rust-os/boot/infinity-splash.sh`, `rust-os/boot/initramfs-init.sh`, installer scripts, `settings.rs`, wallpaper PNGs
+- **Checked:** bash/sh -n on edited copies; exact five GRUB titles; art sha256 identical to supplied; splash fake-fb compose diff only spinner pixels; CI run 159 for head.
+- **Not checked:** QEMU GRUB menu/splash screenshots pending CI ISO; real USB persistence, Ventoy, hardware boot, installed reboot with new theme.
+- **Next:** Download CI ISO, QEMU UEFI+BIOS screenshots, fix alignment/boot faults, Baig hardware test.
+
 ### 2027-01-01 — Hardware-fix integration F (Ctrl+Alt+T, wallpaper, clipboard, new software)
 - **Agent:** Integrator F (slice F1/F2 patches, mechanical apply)
 - **Commit:** `pending`
